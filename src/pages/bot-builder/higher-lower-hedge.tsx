@@ -33,6 +33,8 @@ const requestApi = (request: Record<string, unknown>, matches: (data: any) => bo
 
 const HigherLowerHedge = () => {
     const [symbol, setSymbol] = React.useState('R_10');
+    const [markets, setMarkets] = React.useState<Array<{ symbol: string; label: string; group: string }>>([]);
+    const [marketsLoading, setMarketsLoading] = React.useState(false);
     const [stake, setStake] = React.useState('1');
     const [minimumMultiplier, setMinimumMultiplier] = React.useState('2.4');
     const [confirmed, setConfirmed] = React.useState(false);
@@ -52,6 +54,41 @@ const HigherLowerHedge = () => {
     React.useEffect(() => {
         try { window.localStorage.setItem('higher_lower_hedge_ledger', JSON.stringify(ledger)); } catch { /* storage may be unavailable */ }
     }, [ledger]);
+
+    React.useEffect(() => {
+        if (!connected) {
+            setMarkets([]);
+            return undefined;
+        }
+        let cancelled = false;
+        setMarketsLoading(true);
+        requestApi({ active_symbols: 'brief', product_type: 'basic' }, data => data.msg_type === 'active_symbols')
+            .then(response => {
+                const rows = Array.isArray(response.active_symbols) ? response.active_symbols : [];
+                const available = rows
+                    .filter((item: any) => item?.symbol && !item.is_trading_suspended)
+                    .map((item: any) => ({
+                        symbol: String(item.symbol),
+                        label: String(item.display_name || item.symbol),
+                        group: [item.market_display_name, item.submarket_display_name].filter(Boolean).join(' · ') || 'Other markets',
+                    }))
+                    .filter((item: { symbol: string }, index: number, all: { symbol: string }[]) =>
+                        all.findIndex(candidate => candidate.symbol === item.symbol) === index)
+                    .sort((a: { group: string; label: string; symbol: string }, b: { group: string; label: string; symbol: string }) =>
+                        a.group.localeCompare(b.group) || a.label.localeCompare(b.label));
+                if (!cancelled) {
+                    setMarkets(available);
+                    if (available.length && !available.some((item: { symbol: string }) => item.symbol === symbol)) {
+                        setSymbol(available.some((item: { symbol: string }) => item.symbol === 'R_100') ? 'R_100' : available[0].symbol);
+                    }
+                }
+            })
+            .catch(() => {
+                if (!cancelled) setMessage('Could not load the market list from Deriv. Reconnect to refresh it.');
+            })
+            .finally(() => { if (!cancelled) setMarketsLoading(false); });
+        return () => { cancelled = true; };
+    }, [connected]);
 
     React.useEffect(() => {
         const api = api_base.api;
@@ -208,7 +245,11 @@ const HigherLowerHedge = () => {
             <span className={connected ? 'higher-lower-hedge__status is-connected' : 'higher-lower-hedge__status'}>{connected ? 'Deriv connected' : isAuthorizing ? 'Authorizing Deriv…' : 'Deriv ' + (connectionStatus === 'opened' ? 'not authorized' : 'disconnected')}</span>
         </header>
         <div className='higher-lower-hedge__grid'>
-            <label>Market symbol<input value={symbol} onChange={e => setSymbol(e.target.value)} disabled={busy || autoRunning} /></label>
+            <label>Market<select value={symbol} onChange={e => setSymbol(e.target.value)} disabled={busy || autoRunning || marketsLoading}>
+                {markets.length
+                    ? markets.map(item => <option key={item.symbol} value={item.symbol}>{item.group} — {item.label} ({item.symbol})</option>)
+                    : <option value={symbol}>{symbol}</option>}
+            </select><small>{marketsLoading ? 'Loading available Deriv markets…' : markets.length ? markets.length + ' active markets available' : 'Connect to Deriv to load markets'}</small></label>
             <label>Stake per leg ({account.currency || 'currency'})<input type='number' min='0.35' step='0.01' value={stake} onChange={e => setStake(e.target.value)} disabled={busy || autoRunning} /></label>
             <label>Minimum payout multiple<input type='number' min='1.01' step='0.01' value={minimumMultiplier} onChange={e => setMinimumMultiplier(e.target.value)} disabled={busy || autoRunning} /></label>
         </div>
