@@ -150,7 +150,10 @@ const HigherLowerHedge = () => {
         signalReadyRef.current = false;
         signalQualifiedRef.current = false;
         let tickSubscriptionId: string | number | undefined;
-        const sub = api.onMessage().subscribe(({ data }: any) => {
+        const sub = api.onMessage().subscribe((event: any) => {
+            // Deriv API wrappers may emit either the raw response or an event
+            // envelope. Normalize both forms before filtering tick updates.
+            const data = event?.data ?? event;
             if (data?.msg_type !== 'tick' || data.tick?.symbol !== symbol) return;
             if (data.subscription?.id) tickSubscriptionId = data.subscription.id;
             const quote = Number(data.tick.quote);
@@ -205,7 +208,10 @@ const HigherLowerHedge = () => {
                 breakout,
             });
         });
-        api.send({ ticks: symbol, subscribe: 1 });
+        Promise.resolve(api.send({ ticks: symbol, subscribe: 1 })).catch((error: any) => {
+            setMessage('Deriv tick subscription failed for ' + symbol + ': ' +
+                (error?.error?.message || error?.message || 'No tick stream was started. Reconnect and try again.'));
+        });
         return () => {
             sub.unsubscribe();
             if (tickSubscriptionId) {
@@ -531,7 +537,7 @@ const HigherLowerHedge = () => {
             <div><span>Volatility signal strength</span><b>{signalStrength}%</b></div>
             <div className='higher-lower-hedge__signal-track'><span style={{ width: signalStrength + '%' }} /></div>
             <div className='higher-lower-hedge__indicators'><span>Tick ATR expansion <b>{signalMetrics.atr}</b></span><span>Bollinger width <b>{signalMetrics.bollinger}</b></span><span>EMA 5/13 spread <b>{signalMetrics.ema}</b></span><span>Range breakout <b>{signalMetrics.breakout ? 'Detected' : 'No'}</b></span></div>
-            <small>{signalReadyRef.current ? signalStrength >= signalThreshold ? 'Signal qualifies: volatility and expansion indicators meet the 70/100 trigger.' : 'Waiting for ATR expansion, Bollinger width, EMA spread or a range breakout to lift the score to 70/100.' : 'Collecting 26 live ticks to initialize the indicator engine…'} Tick-based indicator proxies are a setup-strength filter, not a win probability.</small>
+            <small>{signalReadyRef.current ? signalStrength >= signalThreshold ? 'Signal qualifies: volatility and expansion indicators meet the 70/100 trigger.' : 'Waiting for ATR expansion, Bollinger width, EMA spread or a range breakout to lift the score to 70/100.' : 'Collecting 26 live ticks to initialize the indicator engine…'} {autoRunning ? 'Auto is armed and will place a pair as soon as the score reaches 70/100.' : 'Start Live Auto to enable threshold-triggered orders.'} Tick-based indicator proxies are a setup-strength filter, not a win probability.</small>
         </div>
         <div className='higher-lower-hedge__session'>
             <div><span>Session P/L</span><b className={sessionProfit >= 0 ? 'is-positive' : 'is-negative'}>{sessionProfit.toFixed(2)} {account.currency || ''}</b></div>
@@ -552,7 +558,10 @@ const HigherLowerHedge = () => {
         <div className='higher-lower-hedge__ledger'>
             <div className='higher-lower-hedge__ledger-head'>
                 <div><h3>Trade ledger</h3><p>Live contract updates from Deriv</p></div>
-                <button type='button' className='is-clear' disabled={!ledger.length || autoRunning || openCount > 0} onClick={() => setLedger([])}>Clear settled ledger</button>
+                <button type='button' className='is-clear' disabled={!settledCount || autoRunning} onClick={() => {
+                    setLedger(current => current.filter(item => !item.is_sold));
+                    setMessage('Settled ledger rows cleared. Any open contracts remain in the ledger and continue to be monitored.');
+                }}>Clear settled trades</button>
             </div>
             <div className='higher-lower-hedge__summary'>
                 <div><span>Trades</span><b>{ledger.length}</b></div>
