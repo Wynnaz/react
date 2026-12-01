@@ -8,7 +8,7 @@ const legs = [
     { label: 'Lower', contract_type: 'LOWER', barrier: '-0.20' },
 ];
 
-const requestApi = async (request: Record<string, unknown>, expectedMsgType: 'proposal' | 'buy' | 'sell') => {
+const requestApi = async (request: Record<string, unknown>, expectedMsgType: 'active_symbols' | 'proposal' | 'buy' | 'sell') => {
     const api = api_base.api;
     if (!api) throw new Error('Deriv API is not connected.');
     try {
@@ -98,7 +98,7 @@ const HigherLowerHedge = () => {
         requestApi({
             active_symbols: 'brief',
             contract_type: ['HIGHER', 'LOWER'],
-        }, data => data.msg_type === 'active_symbols')
+        }, 'active_symbols')
             .then(response => {
                 const rows = Array.isArray(response.active_symbols) ? response.active_symbols : [];
                 const available = rows
@@ -148,6 +148,7 @@ const HigherLowerHedge = () => {
         if (!api) return undefined;
         signalTicksRef.current = [];
         signalReadyRef.current = false;
+        signalQualifiedRef.current = false;
         let tickSubscriptionId: string | number | undefined;
         const sub = api.onMessage().subscribe(({ data }: any) => {
             if (data?.msg_type !== 'tick' || data.tick?.symbol !== symbol) return;
@@ -280,11 +281,11 @@ const HigherLowerHedge = () => {
     React.useEffect(() => {
         const api = api_base.api;
         if (!api || !connected) return undefined;
-        ledgerRef.current.filter(item => !item.is_sold).forEach(item => {
-            activeContractsRef.current.add(String(item.contract_id));
-            api.send({ proposal_open_contract: 1, contract_id: item.contract_id, subscribe: 1 });
-        });
-        const sub = api.onMessage().subscribe(({ data }: any) => {
+
+        // Attach the stream listener before requesting snapshots so the first
+        // contract update cannot arrive before this component is listening.
+        const processContractUpdate = (raw: any) => {
+            const data = raw?.data || raw;
             if (data?.msg_type !== 'proposal_open_contract') return;
             const contract = data.proposal_open_contract;
             if (!contract?.contract_id) return;
@@ -298,7 +299,7 @@ const HigherLowerHedge = () => {
                 status,
                 buy_price: contract.buy_price ?? item.buy_price,
                 payout: contract.payout ?? item.payout,
-                profit: contract.is_sold ? (contract.profit ?? item.profit) : item.profit,
+                profit: isSettled ? (contract.profit ?? item.profit) : item.profit,
                 bid_price: contract.bid_price ?? item.bid_price,
                 sell_price: contract.bid_price ?? contract.sell_price ?? item.sell_price,
                 is_valid_to_sell: contract.is_valid_to_sell ?? item.is_valid_to_sell,
@@ -330,6 +331,19 @@ const HigherLowerHedge = () => {
                     if (combined >= profitTarget) void closePairAtProfit(cycleId, livePair);
                 }
             }
+        };
+
+        const sub = api.onMessage().subscribe(processContractUpdate);
+        ledgerRef.current.filter(item => !item.is_sold).forEach(item => {
+            const id = String(item.contract_id);
+            activeContractsRef.current.add(id);
+            Promise.resolve(api.send({ proposal_open_contract: 1, contract_id: item.contract_id, subscribe: 1 }))
+                .then(processContractUpdate)
+                .catch((error: any) => {
+                    setMessage('Ledger could not refresh contract #' + id + ': ' +
+                        (error?.error?.message || error?.message || 'Deriv subscription failed') +
+                        '. Check Deriv open positions before retrying.');
+                });
         });
         return () => sub.unsubscribe();
     }, [connected]);
@@ -455,10 +469,8 @@ const HigherLowerHedge = () => {
         if (!connected) { setMessage('Connect and authorize Deriv before Auto.'); return; }
         if (!window.confirm('Start LIVE Auto on ' + symbol.toUpperCase() + '? The multi-indicator straddle signal requires at least 70/100. It will place up to ' + maxTradesPerRun + ' paired Higher/Lower trades in this run, one pair at a time, with session take-profit and stop-loss protection. Each leg uses ' +
             stake + ' ' + account.currency + ' and ±0.20 outside barriers. Both legs can lose. Continue?')) return;
-        // If the indicator is already above threshold when Auto is started,
-        // act on that live qualifying state instead of discarding it and waiting
-        // for a second crossing that may not happen immediately.
-        signalQualifiedRef.current = signalReadyRef.current && signalStrengthRef.current >= signalThreshold;
+        // Keep any qualifying signal already latched by the live tick stream.
+        // The signal is consumed only when placeTrades begins its order attempt.
         autoRunningRef.current = true;
         setAutoRunning(true);
         setMessage('Auto armed: waiting for volatility expansion + momentum + range-breakout score ≥ ' + signalThreshold + '/100; run limit ' + maxTradesPerRun + ' pairs. A qualifying signal is latched so a one-tick score change cannot cancel the order.');
