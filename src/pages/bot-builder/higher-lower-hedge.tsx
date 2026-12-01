@@ -39,7 +39,10 @@ const HigherLowerHedge = () => {
     const [busy, setBusy] = React.useState(false);
     const [autoRunning, setAutoRunning] = React.useState(false);
     const [message, setMessage] = React.useState('');
-    const [ledger, setLedger] = React.useState<any[]>([]);
+    const [ledger, setLedger] = React.useState<any[]>(() => {
+        try { return typeof window === 'undefined' ? [] : JSON.parse(window.localStorage.getItem('higher_lower_hedge_ledger') || '[]'); }
+        catch { return []; }
+    });
     const autoRunningRef = React.useRef(false);
     const activeContractsRef = React.useRef<Set<string>>(new Set());
     const { isAuthorized, authData, connectionStatus, isAuthorizing } = useApiBase();
@@ -47,8 +50,16 @@ const HigherLowerHedge = () => {
     const connected = Boolean(api_base.api && isAuthorized && account.currency);
 
     React.useEffect(() => {
+        try { window.localStorage.setItem('higher_lower_hedge_ledger', JSON.stringify(ledger)); } catch { /* storage may be unavailable */ }
+    }, [ledger]);
+
+    React.useEffect(() => {
         const api = api_base.api;
-        if (!api) return undefined;
+        if (!api || !connected) return undefined;
+        ledger.filter(item => !item.is_sold).forEach(item => {
+            activeContractsRef.current.add(String(item.contract_id));
+            api.send({ proposal_open_contract: 1, contract_id: item.contract_id, subscribe: 1 });
+        });
         const sub = api.onMessage().subscribe(({ data }: any) => {
             if (data?.msg_type !== 'proposal_open_contract') return;
             const contract = data.proposal_open_contract;
@@ -70,7 +81,7 @@ const HigherLowerHedge = () => {
             if (contract.is_sold || status === 'sold') activeContractsRef.current.delete(id);
         });
         return () => sub.unsubscribe();
-    }, []);
+    }, [connected]);
 
     const placeTrades = async (automatic = false): Promise<boolean> => {
         const amount = Number(stake);
