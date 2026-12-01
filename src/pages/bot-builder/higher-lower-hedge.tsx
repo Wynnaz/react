@@ -8,7 +8,7 @@ const legs = [
     { label: 'Lower', contract_type: 'LOWER', barrier: '-0.20' },
 ];
 
-const requestApi = async (request: Record<string, unknown>, expectedMsgType: 'proposal' | 'buy') => {
+const requestApi = async (request: Record<string, unknown>, expectedMsgType: 'proposal' | 'buy' | 'sell') => {
     const api = api_base.api;
     if (!api) throw new Error('Deriv API is not connected.');
     try {
@@ -249,7 +249,7 @@ const HigherLowerHedge = () => {
             const response = await requestApi({
                 sell: Number(id), price: 0,
                 passthrough: { hedge_close_cycle: cycleId, hedge_close_contract: id },
-            }, data => (data.msg_type === 'sell' || Boolean(data.error)) && String(data.echo_req?.sell) === id);
+            }, 'sell');
             const sold = response.sell;
             if (!sold || !Number.isFinite(Number(sold.sold_for))) {
                 throw new Error('Deriv did not confirm the sale for contract #' + id + '.');
