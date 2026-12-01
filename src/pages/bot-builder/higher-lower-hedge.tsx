@@ -8,39 +8,33 @@ const legs = [
     { label: 'Lower', contract_type: 'LOWER', barrier: '-0.20' },
 ];
 
-const requestApi = (request: Record<string, unknown>, matches: (data: any) => boolean) =>
-    new Promise<any>((resolve, reject) => {
-        const api = api_base.api;
-        if (!api) return reject(new Error('Deriv API is not connected.'));
-        let settled = false;
-        let timeout: ReturnType<typeof setTimeout>;
-        const subscription = api.onMessage().subscribe(({ data }: any) => {
-            if (!data) return;
-            const normalMatch = matches(data);
-            // Deriv sends API failures with msg_type "error", not the success msg_type.
-            // Correlate those failures to this request so the UI reports the real cause
-            // instead of waiting 12 seconds and appearing not to trigger.
-            const echo = data.echo_req || {};
-            const expectedRequestId = (request.passthrough as any)?.hedge_request_id;
-            const echoedRequestId = echo.passthrough?.hedge_request_id;
-            const requestMatch = expectedRequestId
-                ? String(echoedRequestId || '') === String(expectedRequestId)
-                : request.buy !== undefined && String(echo.buy) === String(request.buy);
-            if (!normalMatch && !(data.error && requestMatch)) return;
-            if (data.error) finish(new Error(data.error.message || data.error.code || 'Deriv request failed.'));
-            else finish(undefined, data);
-        });
-        const finish = (error?: Error, data?: any) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timeout);
-            subscription.unsubscribe();
-            if (error) reject(error);
-            else resolve(data);
-        };
-        timeout = setTimeout(() => finish(new Error('Deriv response timed out. Check transaction history before retrying.')), 12000);
-        try { api.send(request); } catch (error: any) { finish(new Error(error?.message || 'Could not send request.')); }
-    });
+const requestApi = async (request: Record<string, unknown>, expectedMsgType: 'proposal' | 'buy') => {
+    const api = api_base.api;
+    if (!api) throw new Error('Deriv API is not connected.');
+    try {
+        // DerivAPIBasic.send() returns the response for this exact request and
+        // rejects with the API error. Use that request-scoped Promise instead of
+        // racing a global onMessage stream and relying on passthrough echo fields.
+        const response = await Promise.resolve((api.send(request) as any));
+        const data = response?.data && !response?.msg_type ? response.data : response;
+        const apiError = data?.error || response?.error;
+        if (apiError) {
+            const code = apiError.code ? String(apiError.code) + ': ' : '';
+            throw new Error(code + (apiError.message || apiError.message_to_client || 'Deriv rejected the request.'));
+        }
+        if (!data || data.msg_type !== expectedMsgType) {
+            throw new Error('Unexpected Deriv response for ' + expectedMsgType + ' request. Check the Deriv connection and transaction history before retrying.');
+        }
+        return data;
+    } catch (error: any) {
+        const apiError = error?.error;
+        if (apiError) {
+            const code = apiError.code ? String(apiError.code) + ': ' : '';
+            throw new Error(code + (apiError.message || apiError.message_to_client || error?.message || 'Deriv request failed.'));
+        }
+        throw new Error(error?.message || 'Deriv request failed. Check the Deriv connection and transaction history before retrying.');
+    }
+};
 
 const HigherLowerHedge = () => {
     const [symbol, setSymbol] = React.useState('R_10');
@@ -370,7 +364,7 @@ const HigherLowerHedge = () => {
                     currency: account.currency, duration: 5, duration_unit: 't',
                     underlying_symbol: market, barrier: leg.barrier,
                     passthrough: { hedge_request_id: requestId },
-                }, data => data.msg_type === 'proposal' && data.echo_req?.passthrough?.hedge_request_id === requestId);
+                }, 'proposal');
                 const proposal = response.proposal;
                 if (!proposal?.id || !(Number(proposal.ask_price) > 0) || !(Number(proposal.payout) > 0))
                     throw new Error('Invalid ' + leg.label + ' proposal returned by Deriv.');
@@ -391,8 +385,7 @@ const HigherLowerHedge = () => {
                     buy: proposalId,
                     price: Number(q.proposal.ask_price),
                     passthrough: { hedge_request_id: buyRequestId },
-                }, data => data.msg_type === 'buy' &&
-                    String(data.echo_req?.passthrough?.hedge_request_id || '') === buyRequestId);
+                }, 'buy');
                 const buy = response.buy;
                 if (!buy?.contract_id) throw new Error(q.leg.label + ' purchase not confirmed.');
                 const id = String(buy.contract_id);
