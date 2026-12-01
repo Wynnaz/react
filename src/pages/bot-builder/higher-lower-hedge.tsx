@@ -8,7 +8,7 @@ const legs = [
     { label: 'Lower', contract_type: 'LOWER', barrier: '-0.20' },
 ];
 
-const requestApi = async (request: Record<string, unknown>, expectedMsgType: 'active_symbols' | 'proposal' | 'buy' | 'sell') => {
+const requestApi = async (request: Record<string, unknown>, expectedMsgType: 'active_symbols' | 'proposal' | 'buy' | 'sell' | 'proposal_open_contract') => {
     const api = api_base.api;
     if (!api) throw new Error('Deriv API is not connected.');
     try {
@@ -340,18 +340,39 @@ const HigherLowerHedge = () => {
         };
 
         const sub = api.onMessage().subscribe(processContractUpdate);
-        ledgerRef.current.filter(item => !item.is_sold).forEach(item => {
-            const id = String(item.contract_id);
-            activeContractsRef.current.add(id);
-            Promise.resolve(api.send({ proposal_open_contract: 1, contract_id: item.contract_id, subscribe: 1 }))
-                .then(processContractUpdate)
-                .catch((error: any) => {
-                    setMessage('Ledger could not refresh contract #' + id + ': ' +
-                        (error?.error?.message || error?.message || 'Deriv subscription failed') +
-                        '. Check Deriv open positions before retrying.');
-                });
-        });
-        return () => sub.unsubscribe();
+        let polling = false;
+        let disposed = false;
+
+        // Subscribe once for push updates, then poll one-shot snapshots as a
+        // recovery path. This prevents a missed WebSocket event from leaving a
+        // settled contract permanently marked Open in the local ledger.
+        const refreshOpenContracts = async (subscribe = false) => {
+            if (polling || disposed || !api_base.api) return;
+            polling = true;
+            try {
+                const openRows = ledgerRef.current.filter(item => !item.is_sold);
+                await Promise.allSettled(openRows.map(async item => {
+                    const id = String(item.contract_id);
+                    activeContractsRef.current.add(id);
+                    const response = await requestApi({
+                        proposal_open_contract: 1,
+                        contract_id: Number(id),
+                        subscribe: subscribe ? 1 : 0,
+                    }, 'proposal_open_contract');
+                    processContractUpdate(response);
+                }));
+            } finally {
+                polling = false;
+            }
+        };
+
+        void refreshOpenContracts(true);
+        const pollTimer = window.setInterval(() => void refreshOpenContracts(false), 3000);
+        return () => {
+            disposed = true;
+            window.clearInterval(pollTimer);
+            sub.unsubscribe();
+        };
     }, [connected]);
 
     const placeTrades = async (automatic = false): Promise<boolean> => {
