@@ -15,7 +15,16 @@ const requestApi = (request: Record<string, unknown>, matches: (data: any) => bo
         let settled = false;
         let timeout: ReturnType<typeof setTimeout>;
         const subscription = api.onMessage().subscribe(({ data }: any) => {
-            if (!data || !matches(data)) return;
+            if (!data) return;
+            const normalMatch = matches(data);
+            // Deriv sends API failures with msg_type "error", not the success msg_type.
+            // Correlate those failures to this request so the UI reports the real cause
+            // instead of waiting 12 seconds and appearing not to trigger.
+            const echo = data.echo_req || {};
+            const requestMatch = request.passthrough
+                ? JSON.stringify(echo.passthrough) === JSON.stringify(request.passthrough)
+                : request.buy !== undefined && String(echo.buy) === String(request.buy);
+            if (!normalMatch && !(data.error && requestMatch)) return;
             if (data.error) finish(new Error(data.error.message || data.error.code || 'Deriv request failed.'));
             else finish(undefined, data);
         });
@@ -57,6 +66,9 @@ const HigherLowerHedge = () => {
     const signalTicksRef = React.useRef<number[]>([]);
     const signalStrengthRef = React.useRef(0);
     const signalReadyRef = React.useRef(false);
+    // Latch a qualifying tick signal until the order attempt consumes it.
+    // This prevents the score falling below 70 between the polling loop and quote requests.
+    const signalQualifiedRef = React.useRef(false);
     const autoTradesPlacedRef = React.useRef(0);
     const signalThreshold = 70;
     const sessionTakeProfit = 5;
@@ -187,6 +199,7 @@ const HigherLowerHedge = () => {
             const score = Math.round(Math.min(100, atrPoints + bollingerPoints + emaPoints + breakoutPoints));
             signalReadyRef.current = baselineVolatility > 0 && recentVolatility > 0;
             signalStrengthRef.current = score;
+            if (signalReadyRef.current && score >= signalThreshold) signalQualifiedRef.current = true;
             setSignalStrength(score);
             setSignalMetrics({
                 atr: atrRatio > 0 ? atrRatio.toFixed(2) + '× baseline' : 'Low',
@@ -336,10 +349,13 @@ const HigherLowerHedge = () => {
         if (!confirmed) { setMessage('Confirm the paired-trade risk acknowledgement.'); return false; }
         if (sessionLimitReached) { setMessage('Session limit reached. Take-profit, stop-loss, or maximum trades has been reached.'); return false; }
         if (activeContractsRef.current.size > 0) { setMessage('One hedge pair at a time: wait for the current pair to close or settle.'); return false; }
-        if (automatic && (!signalReadyRef.current || signalStrengthRef.current < signalThreshold)) {
-            setMessage('Waiting for a qualifying volatility signal of at least ' + signalThreshold + '%.');
+        if (automatic && !signalQualifiedRef.current) {
+            setMessage('Auto is waiting for a latched qualifying signal of at least ' + signalThreshold + '/100.');
             return false;
         }
+        // Consume the signal once an order attempt begins. A fresh qualifying signal
+        // is required for the next pair after the current pair settles.
+        if (automatic) signalQualifiedRef.current = false;
         setBusy(true);
         setMessage(automatic ? 'Auto: requesting both quotes…' : 'Requesting both quotes…');
         try {
@@ -406,14 +422,14 @@ const HigherLowerHedge = () => {
     };
 
     const waitForSignal = async () => {
-        while (autoRunningRef.current && (!signalReadyRef.current || signalStrengthRef.current < signalThreshold)) {
+        while (autoRunningRef.current && !signalQualifiedRef.current) {
             if (!api_base.api || !isAuthorized) {
                 autoRunningRef.current = false;
                 setAutoRunning(false);
                 setMessage('Auto stopped because the Deriv connection was lost while waiting for a signal.');
                 return false;
             }
-            setMessage('Follow Signal: waiting for strength ≥ ' + signalThreshold + '% (current ' + signalStrengthRef.current + '%).');
+            setMessage('Auto armed: waiting for a qualifying tick signal ≥ ' + signalThreshold + '/100 (current ' + signalStrengthRef.current + '/100).');
             await new Promise(resolve => setTimeout(resolve, 400));
         }
         return autoRunningRef.current;
@@ -439,9 +455,10 @@ const HigherLowerHedge = () => {
         if (!connected) { setMessage('Connect and authorize Deriv before Auto.'); return; }
         if (!window.confirm('Start LIVE Auto on ' + symbol.toUpperCase() + '? The multi-indicator straddle signal requires at least 70/100. It will place up to ' + maxTradesPerRun + ' paired Higher/Lower trades in this run, one pair at a time, with session take-profit and stop-loss protection. Each leg uses ' +
             stake + ' ' + account.currency + ' and ±0.20 outside barriers. Both legs can lose. Continue?')) return;
+        signalQualifiedRef.current = false;
         autoRunningRef.current = true;
         setAutoRunning(true);
-        setMessage('Auto started: volatility expansion + momentum + range-breakout filter. Minimum score ' + signalThreshold + '/100; run limit ' + maxTradesPerRun + ' pairs.');
+        setMessage('Auto armed: waiting for volatility expansion + momentum + range-breakout score ≥ ' + signalThreshold + '/100; run limit ' + maxTradesPerRun + ' pairs. A qualifying signal is latched so a one-tick score change cannot cancel the order.');
         autoTradesPlacedRef.current = 0;
         setAutoTradesPlaced(0);
         while (autoRunningRef.current && !sessionLimitReached && autoTradesPlacedRef.current < Number(maxTradesPerRun)) {
