@@ -220,7 +220,7 @@ const HigherLowerHedge = () => {
     }, [sessionTrades]);
 
     React.useEffect(() => {
-        if (autoRunning && (sessionLimitReached || autoRunLimitReached)) {
+        if (autoRunning && sessionLimitReached) {
             autoRunningRef.current = false;
             setAutoRunning(false);
             setMessage(sessionProfit >= sessionTakeProfit
@@ -229,7 +229,7 @@ const HigherLowerHedge = () => {
                     ? 'Auto stopped: session stop-loss reached.'
                     : 'Auto stopped: selected run limit of ' + maxTradesPerRun + ' hedge pairs reached.');
         }
-    }, [autoRunning, sessionLimitReached, autoRunLimitReached, sessionProfit, maxTradesPerRun]);
+    }, [autoRunning, sessionLimitReached, sessionProfit]);
 
     const closePairAtProfit = async (cycleId: string, contracts: any[]) => {
         if (closingCyclesRef.current.has(cycleId) || contracts.length !== 2) return;
