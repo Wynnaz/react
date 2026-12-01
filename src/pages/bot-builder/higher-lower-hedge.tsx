@@ -37,8 +37,11 @@ const HigherLowerHedge = () => {
     const [minimumMultiplier, setMinimumMultiplier] = React.useState('2.4');
     const [confirmed, setConfirmed] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
+    const [autoRunning, setAutoRunning] = React.useState(false);
     const [message, setMessage] = React.useState('');
-    const [results, setResults] = React.useState<any[]>([]);
+    const [ledger, setLedger] = React.useState<any[]>([]);
+    const autoRunningRef = React.useRef(false);
+    const activeContractsRef = React.useRef<Set<string>>(new Set());
     const { isAuthorized, authData, connectionStatus, isAuthorizing } = useApiBase();
     const account = authData || api_base.account_info || {};
     const connected = Boolean(api_base.api && isAuthorized && account.currency);
@@ -49,27 +52,42 @@ const HigherLowerHedge = () => {
         const sub = api.onMessage().subscribe(({ data }: any) => {
             if (data?.msg_type !== 'proposal_open_contract') return;
             const contract = data.proposal_open_contract;
-            setResults(current => current.map(item => item.contract_id === contract?.contract_id
-                ? { ...item, status: contract.status || (contract.is_sold ? 'sold' : 'open') } : item));
+            if (!contract?.contract_id) return;
+            const id = String(contract.contract_id);
+            const status = contract.status || (contract.is_sold ? 'sold' : 'open');
+            setLedger(current => current.map(item => item.contract_id === id ? {
+                ...item,
+                status,
+                buy_price: contract.buy_price ?? item.buy_price,
+                payout: contract.payout ?? item.payout,
+                profit: contract.profit ?? item.profit,
+                sell_price: contract.sell_price ?? item.sell_price,
+                entry_tick: contract.entry_tick ?? item.entry_tick,
+                exit_tick: contract.exit_tick ?? item.exit_tick,
+                date_expiry: contract.date_expiry ?? item.date_expiry,
+                is_sold: Boolean(contract.is_sold || status === 'sold'),
+            } : item));
+            if (contract.is_sold || status === 'sold') activeContractsRef.current.delete(id);
         });
         return () => sub.unsubscribe();
     }, []);
 
-    const place = async () => {
+    const placeTrades = async (automatic = false): Promise<boolean> => {
         const amount = Number(stake);
         const target = Number(minimumMultiplier);
         const market = symbol.trim().toUpperCase();
-        if (!connected) return setMessage('Connect and authorize Deriv first.');
-        if (!market || !Number.isFinite(amount) || amount <= 0 || !Number.isFinite(target) || target <= 1)
-            return setMessage('Enter a valid symbol, positive stake, and payout multiple above 1.');
-        if (!confirmed) return setMessage('Confirm the paired-trade risk acknowledgement.');
-        if (!window.confirm(`Place Higher and Lower on ${market}, ${amount} ${account.currency || ''} per leg? Both can lose.`)) return;
-
-        setBusy(true); setResults([]); setMessage('Requesting both quotes…');
+        if (!connected) { setMessage('Connect and authorize Deriv first.'); return false; }
+        if (!market || !Number.isFinite(amount) || amount <= 0 || !Number.isFinite(target) || target <= 1) {
+            setMessage('Enter a valid symbol, positive stake, and payout multiple above 1.'); return false;
+        }
+        if (!confirmed) { setMessage('Confirm the paired-trade risk acknowledgement.'); return false; }
+        setBusy(true);
+        setMessage(automatic ? 'Auto: requesting both quotes…' : 'Requesting both quotes…');
         try {
             if (!account.currency) throw new Error('Account currency unavailable. Re-authorize Deriv.');
+            const cycleId = String(Date.now());
             const quotes = await Promise.all(legs.map(async (leg, i) => {
-                const requestId = `hedge-${Date.now()}-${i}`;
+                const requestId = 'hedge-' + cycleId + '-' + i;
                 const response = await requestApi({
                     proposal: 1, amount, basis: 'stake', contract_type: leg.contract_type,
                     currency: account.currency, duration: 5, duration_unit: 't',
@@ -78,54 +96,146 @@ const HigherLowerHedge = () => {
                 }, data => data.msg_type === 'proposal' && data.echo_req?.passthrough?.hedge_request_id === requestId);
                 const proposal = response.proposal;
                 if (!proposal?.id || !(Number(proposal.ask_price) > 0) || !(Number(proposal.payout) > 0))
-                    throw new Error(`Invalid ${leg.label} proposal returned by Deriv.`);
+                    throw new Error('Invalid ' + leg.label + ' proposal returned by Deriv.');
                 return { leg, proposal, multiplier: Number(proposal.payout) / Number(proposal.ask_price) };
             }));
             const rejectedQuotes = quotes.filter(q => q.multiplier < target);
             if (rejectedQuotes.length) {
-                setMessage(`No trades placed. Quote below ${target.toFixed(2)}x: ${rejectedQuotes.map(q => `${q.leg.label} ${q.multiplier.toFixed(2)}x`).join(', ')}.`);
-                return;
+                setMessage('No trades placed. Quote below ' + target.toFixed(2) + 'x: ' +
+                    rejectedQuotes.map(q => q.leg.label + ' ' + q.multiplier.toFixed(2) + 'x').join(', ') + '.');
+                return false;
             }
 
-            setMessage('Both quotes passed. Sending both buy requests…');
+            setMessage('Quotes passed. Sending both buy requests…');
             const purchases = await Promise.allSettled(quotes.map(async q => {
                 const proposalId = q.proposal.id;
                 const response = await requestApi({ buy: proposalId, price: Number(q.proposal.ask_price) },
                     data => data.msg_type === 'buy' && String(data.echo_req?.buy) === String(proposalId));
                 const buy = response.buy;
-                if (!buy?.contract_id) throw new Error(`${q.leg.label} purchase not confirmed.`);
+                if (!buy?.contract_id) throw new Error(q.leg.label + ' purchase not confirmed.');
+                const id = String(buy.contract_id);
+                activeContractsRef.current.add(id);
+                setLedger(current => [{
+                    cycle_id: cycleId, contract_id: id, market, label: q.leg.label,
+                    contract_type: q.leg.contract_type, stake: Number(buy.buy_price ?? q.proposal.ask_price),
+                    buy_price: Number(buy.buy_price ?? q.proposal.ask_price),
+                    payout: Number(q.proposal.payout), multiplier: q.multiplier,
+                    profit: null, status: 'open', is_sold: false, opened_at: new Date().toISOString(),
+                }, ...current]);
                 api_base.api!.send({ proposal_open_contract: 1, contract_id: buy.contract_id, subscribe: 1 });
-                return { label: q.leg.label, contract_id: buy.contract_id, multiplier: q.multiplier, status: 'open' };
+                return id;
             }));
             const opened = purchases.flatMap(p => p.status === 'fulfilled' ? [p.value] : []);
-            setResults(opened);
             const failed = purchases.some(p => p.status === 'rejected');
-            setMessage(failed
-                ? opened.length ? 'PARTIAL HEDGE: one contract opened and the other failed. Check the open contract immediately; do not retry automatically.'
-                    : 'No purchase confirmed. Check Deriv transaction history before retrying.'
-                : 'Both contracts confirmed by Deriv. Monitoring open contracts.');
+            if (failed) {
+                setMessage(opened.length
+                    ? 'PARTIAL HEDGE: only one leg was confirmed. Auto has stopped. Check the open contract immediately.'
+                    : 'No purchase confirmed. Check Deriv transaction history before retrying.');
+                return false;
+            }
+            setMessage('Both legs confirmed. ' + (automatic
+                ? 'Auto is monitoring until both contracts settle.'
+                : 'Results will update in the trade ledger below.'));
+            return true;
         } catch (error: any) {
             setMessage(error?.message || 'Hedge request failed. No automatic retry was made.');
-        } finally { setBusy(false); }
+            return false;
+        } finally {
+            setBusy(false);
+        }
     };
+
+    const waitForSettlement = async () => {
+        while (autoRunningRef.current && activeContractsRef.current.size > 0) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+            if (!api_base.api || !isAuthorized) {
+                autoRunningRef.current = false;
+                setAutoRunning(false);
+                setMessage('Auto stopped because the Deriv connection was lost.');
+                return false;
+            }
+        }
+        return autoRunningRef.current;
+    };
+
+    const startAuto = async () => {
+        if (busy || autoRunningRef.current) return;
+        if (!confirmed) { setMessage('Confirm the paired-trade risk acknowledgement before Auto.'); return; }
+        if (!connected) { setMessage('Connect and authorize Deriv before Auto.'); return; }
+        if (!window.confirm('Start Auto on ' + symbol.toUpperCase() + '? It will keep placing paired ' +
+            stake + ' ' + account.currency + ' Higher/Lower trades when each pair settles, until you press Stop. Both legs can lose.')) return;
+        autoRunningRef.current = true;
+        setAutoRunning(true);
+        setMessage('Auto started.');
+        while (autoRunningRef.current) {
+            const success = await placeTrades(true);
+            if (!success) {
+                autoRunningRef.current = false;
+                setAutoRunning(false);
+                break;
+            }
+            const settled = await waitForSettlement();
+            if (!settled) break;
+            if (autoRunningRef.current) await new Promise(resolve => setTimeout(resolve, 800));
+        }
+        if (!autoRunningRef.current) setAutoRunning(false);
+    };
+
+    const stopAuto = () => {
+        autoRunningRef.current = false;
+        setAutoRunning(false);
+        setMessage('Stop requested. Already-open contracts will continue to expiry and remain in the ledger.');
+    };
+
+    const totalProfit = ledger.reduce((sum, item) => sum + (item.profit == null ? 0 : Number(item.profit)), 0);
+    const settledCount = ledger.filter(item => item.is_sold).length;
+    const openCount = ledger.filter(item => !item.is_sold).length;
 
     return <section className='higher-lower-hedge' aria-labelledby='higher-lower-hedge-title'>
         <header className='higher-lower-hedge__header'>
-            <div><h2 id='higher-lower-hedge-title'>Higher / Lower hedge</h2><p>Paired 5-tick contracts. Both quotes are checked before purchase.</p></div>
-            <span className={connected ? 'higher-lower-hedge__status is-connected' : 'higher-lower-hedge__status'}>{connected ? 'Deriv connected' : isAuthorizing ? 'Authorizing Deriv…' : `Deriv ${connectionStatus === 'opened' ? 'not authorized' : 'disconnected'}`}</span>
+            <div><h2 id='higher-lower-hedge-title'>Higher / Lower hedge</h2><p>Paired 5-tick contracts. Trade outcomes are recorded below.</p></div>
+            <span className={connected ? 'higher-lower-hedge__status is-connected' : 'higher-lower-hedge__status'}>{connected ? 'Deriv connected' : isAuthorizing ? 'Authorizing Deriv…' : 'Deriv ' + (connectionStatus === 'opened' ? 'not authorized' : 'disconnected')}</span>
         </header>
         <div className='higher-lower-hedge__grid'>
-            <label>Market symbol<input value={symbol} onChange={e => setSymbol(e.target.value)} disabled={busy} /></label>
-            <label>Stake per leg ({account.currency || 'currency'})<input type='number' min='0.35' step='0.01' value={stake} onChange={e => setStake(e.target.value)} disabled={busy} /></label>
-            <label>Minimum payout multiple<input type='number' min='1.01' step='0.01' value={minimumMultiplier} onChange={e => setMinimumMultiplier(e.target.value)} disabled={busy} /></label>
+            <label>Market symbol<input value={symbol} onChange={e => setSymbol(e.target.value)} disabled={busy || autoRunning} /></label>
+            <label>Stake per leg ({account.currency || 'currency'})<input type='number' min='0.35' step='0.01' value={stake} onChange={e => setStake(e.target.value)} disabled={busy || autoRunning} /></label>
+            <label>Minimum payout multiple<input type='number' min='1.01' step='0.01' value={minimumMultiplier} onChange={e => setMinimumMultiplier(e.target.value)} disabled={busy || autoRunning} /></label>
         </div>
-        <div className='higher-lower-hedge__legs'><div><b>Higher</b><span>CALL · +0.20 barrier · 5 ticks</span></div><div><b>Lower</b><span>PUT · −0.20 barrier · 5 ticks</span></div></div>
-        <label className='higher-lower-hedge__ack'><input type='checkbox' checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />I understand both legs can lose and a partial purchase can leave directional exposure.</label>
-        <button type='button' disabled={!connected || busy || !confirmed} onClick={place}>{busy ? 'Placing paired trades…' : !connected ? 'Connect and authorize Deriv' : !confirmed ? 'Confirm risk acknowledgement to enable trading' : 'Place Higher + Lower trades'}</button>
-        {!connected && <p className='higher-lower-hedge__message' role='status'>Open the app’s Deriv account connection and authorize an account. This tab now listens for authorization updates automatically.</p>}
+        <div className='higher-lower-hedge__legs'><div><b>Higher</b><span>HIGHER · +0.20 barrier · 5 ticks</span></div><div><b>Lower</b><span>LOWER · −0.20 barrier · 5 ticks</span></div></div>
+        <label className='higher-lower-hedge__ack'><input type='checkbox' checked={confirmed} onChange={e => setConfirmed(e.target.checked)} disabled={autoRunning} />I understand both legs can lose and a partial purchase can leave directional exposure.</label>
+        <div className='higher-lower-hedge__actions'>
+            <button type='button' disabled={!connected || busy || autoRunning || !confirmed} onClick={() => placeTrades(false)}>Place one pair</button>
+            {!autoRunning
+                ? <button type='button' className='is-auto' disabled={!connected || busy || !confirmed} onClick={startAuto}>Start Auto</button>
+                : <button type='button' className='is-stop' onClick={stopAuto}>Stop Auto</button>}
+        </div>
+        {!connected && <p className='higher-lower-hedge__message' role='status'>Open the app’s Deriv account connection and authorize an account.</p>}
         {message && <p className='higher-lower-hedge__message' role='status'>{message}</p>}
-        {!!results.length && <div className='higher-lower-hedge__results'>{results.map(r => <div key={r.contract_id}><b>{r.label}</b><span>#{r.contract_id}</span><span>{r.multiplier.toFixed(2)}x quote</span><span>{r.status}</span></div>)}</div>}
-        <p className='higher-lower-hedge__disclaimer'>A 2.40x payout threshold is a quote filter, not a guaranteed return. Opposite contracts do not guarantee a profitable hedge.</p>
+        <div className='higher-lower-hedge__ledger'>
+            <div className='higher-lower-hedge__ledger-head'>
+                <div><h3>Trade ledger</h3><p>Live contract updates from Deriv</p></div>
+                <button type='button' className='is-clear' disabled={!ledger.length || autoRunning || openCount > 0} onClick={() => setLedger([])}>Clear settled ledger</button>
+            </div>
+            <div className='higher-lower-hedge__summary'>
+                <div><span>Trades</span><b>{ledger.length}</b></div>
+                <div><span>Open</span><b>{openCount}</b></div>
+                <div><span>Settled</span><b>{settledCount}</b></div>
+                <div><span>Net profit</span><b className={totalProfit >= 0 ? 'is-positive' : 'is-negative'}>{totalProfit.toFixed(2)} {account.currency || ''}</b></div>
+            </div>
+            {!ledger.length ? <p className='higher-lower-hedge__empty'>No trades recorded yet. Place a pair or start Auto to populate the ledger.</p> :
+                <div className='higher-lower-hedge__table-wrap'><table className='higher-lower-hedge__table'>
+                    <thead><tr><th>Contract</th><th>Market</th><th>Stake</th><th>Potential payout</th><th>Result</th><th>Status</th></tr></thead>
+                    <tbody>{ledger.map(item => <tr key={item.contract_id}>
+                        <td><b>{item.label}</b><small>#{item.contract_id}</small></td>
+                        <td>{item.market}</td>
+                        <td>{Number(item.buy_price ?? item.stake).toFixed(2)}</td>
+                        <td>{Number(item.payout || 0).toFixed(2)}</td>
+                        <td className={item.profit == null ? '' : Number(item.profit) >= 0 ? 'is-positive' : 'is-negative'}>{item.profit == null ? '—' : (Number(item.profit) > 0 ? '+' : '') + Number(item.profit).toFixed(2)}</td>
+                        <td>{item.is_sold ? 'Settled' : 'Open'}</td>
+                    </tr>)}</tbody>
+                </table></div>}
+        </div>
+        <p className='higher-lower-hedge__disclaimer'>Auto repeats after both contracts settle and stops on quote rejection, API error, partial purchase, or connection loss. Stop Auto does not close open contracts. A paired trade is not a guaranteed hedge; both legs can lose.</p>
     </section>;
 };
 export default HigherLowerHedge;
