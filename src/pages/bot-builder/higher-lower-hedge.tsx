@@ -37,7 +37,7 @@ const HigherLowerHedge = () => {
     const [marketsLoading, setMarketsLoading] = React.useState(false);
     const [stake, setStake] = React.useState('0.35');
     const [signalStrength, setSignalStrength] = React.useState(0);
-    const [signalMetrics, setSignalMetrics] = React.useState({ volatility: 'Waiting', momentum: 'Waiting', breakout: false });
+    const [signalMetrics, setSignalMetrics] = React.useState({ atr: 'Waiting', bollinger: 'Waiting', ema: 'Waiting', breakout: false });
     const [maxTradesPerRun, setMaxTradesPerRun] = React.useState('5');
     const [autoTradesPlaced, setAutoTradesPlaced] = React.useState(0);
     const [sessionTrades, setSessionTrades] = React.useState(() => {
@@ -152,7 +152,7 @@ const HigherLowerHedge = () => {
                 signalReadyRef.current = false;
                 signalStrengthRef.current = 0;
                 setSignalStrength(0);
-                setSignalMetrics({ volatility: 'Warming up', momentum: 'Warming up', breakout: false });
+                setSignalMetrics({ atr: 'Warming up', bollinger: 'Warming up', ema: 'Warming up', breakout: false });
                 return;
             }
             const moves = ticks.slice(1).map((value, index) => value - ticks[index]);
@@ -161,26 +161,37 @@ const HigherLowerHedge = () => {
             const baselineMoves = absoluteMoves.slice(-25, -5);
             const recentVolatility = recentMoves.reduce((sum, value) => sum + value, 0) / recentMoves.length;
             const baselineVolatility = baselineMoves.reduce((sum, value) => sum + value, 0) / Math.max(1, baselineMoves.length);
-            const volatilityRatio = baselineVolatility > 0 ? recentVolatility / baselineVolatility : 0;
-            const recentSigned = moves.slice(-5);
-            const recentAbsolute = recentSigned.reduce((sum, value) => sum + Math.abs(value), 0);
-            const efficiency = recentAbsolute > 0
-                ? Math.abs(recentSigned.reduce((sum, value) => sum + value, 0)) / recentAbsolute
-                : 0;
+            const atrRatio = baselineVolatility > 0 ? recentVolatility / baselineVolatility : 0;
+            const standardDeviation = (values: number[]) => {
+                const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+                return Math.sqrt(values.reduce((sum, value) => sum + Math.pow(value - mean, 2), 0) / values.length);
+            };
+            const recentBandWidth = standardDeviation(ticks.slice(-10));
+            const previousBandWidth = standardDeviation(ticks.slice(-20, -10));
+            const bollingerRatio = previousBandWidth > 0 ? recentBandWidth / previousBandWidth : 0;
+            const calculateEma = (values: number[], period: number) => {
+                const alpha = 2 / (period + 1);
+                return values.slice(1).reduce((ema, value) => ema + alpha * (value - ema), values[0]);
+            };
+            const emaFast = calculateEma(ticks.slice(-13), 5);
+            const emaSlow = calculateEma(ticks.slice(-13), 13);
+            const emaSpread = recentVolatility > 0 ? Math.abs(emaFast - emaSlow) / (recentVolatility * 5) : 0;
             const priorRange = ticks.slice(-11, -1);
             const priorHigh = Math.max(...priorRange);
             const priorLow = Math.min(...priorRange);
             const breakout = quote > priorHigh || quote < priorLow;
-            const volatilityPoints = Math.max(0, Math.min(45, ((volatilityRatio - 0.75) / 0.85) * 45));
-            const momentumPoints = Math.max(0, Math.min(30, efficiency * 30));
-            const breakoutPoints = breakout ? 25 : 0;
-            const score = Math.round(Math.min(100, volatilityPoints + momentumPoints + breakoutPoints));
+            const atrPoints = Math.max(0, Math.min(35, ((atrRatio - 0.8) / 0.9) * 35));
+            const bollingerPoints = Math.max(0, Math.min(25, ((bollingerRatio - 0.85) / 0.8) * 25));
+            const emaPoints = Math.max(0, Math.min(20, emaSpread * 20));
+            const breakoutPoints = breakout ? 20 : 0;
+            const score = Math.round(Math.min(100, atrPoints + bollingerPoints + emaPoints + breakoutPoints));
             signalReadyRef.current = baselineVolatility > 0 && recentVolatility > 0;
             signalStrengthRef.current = score;
             setSignalStrength(score);
             setSignalMetrics({
-                volatility: volatilityRatio > 0 ? volatilityRatio.toFixed(2) + '× baseline' : 'Low',
-                momentum: Math.round(efficiency * 100) + '% efficiency',
+                atr: atrRatio > 0 ? atrRatio.toFixed(2) + '× baseline' : 'Low',
+                bollinger: bollingerRatio > 0 ? bollingerRatio.toFixed(2) + '× width' : 'Low',
+                ema: emaSpread.toFixed(2) + '× ATR',
                 breakout,
             });
         });
@@ -487,8 +498,8 @@ const HigherLowerHedge = () => {
         <div className='higher-lower-hedge__signal-panel'>
             <div><span>Volatility signal strength</span><b>{signalStrength}%</b></div>
             <div className='higher-lower-hedge__signal-track'><span style={{ width: signalStrength + '%' }} /></div>
-            <div className='higher-lower-hedge__indicators'><span>Volatility expansion <b>{signalMetrics.volatility}</b></span><span>Momentum efficiency <b>{signalMetrics.momentum}</b></span><span>Range breakout <b>{signalMetrics.breakout ? 'Detected' : 'No'}</b></span></div>
-            <small>{signalReadyRef.current ? signalStrength >= signalThreshold ? 'Signal qualifies: all indicator components combined meet the 70/100 trigger.' : 'Waiting for volatility expansion, directional efficiency, or a range breakout to lift the score to 70/100.' : 'Collecting 26 live ticks to initialize the indicator engine…'} The score is a setup-strength filter, not a win probability.</small>
+            <div className='higher-lower-hedge__indicators'><span>Tick ATR expansion <b>{signalMetrics.atr}</b></span><span>Bollinger width <b>{signalMetrics.bollinger}</b></span><span>EMA 5/13 spread <b>{signalMetrics.ema}</b></span><span>Range breakout <b>{signalMetrics.breakout ? 'Detected' : 'No'}</b></span></div>
+            <small>{signalReadyRef.current ? signalStrength >= signalThreshold ? 'Signal qualifies: volatility and expansion indicators meet the 70/100 trigger.' : 'Waiting for ATR expansion, Bollinger width, EMA spread or a range breakout to lift the score to 70/100.' : 'Collecting 26 live ticks to initialize the indicator engine…'} Tick-based indicator proxies are a setup-strength filter, not a win probability.</small>
         </div>
         <div className='higher-lower-hedge__session'>
             <div><span>Session P/L</span><b className={sessionProfit >= 0 ? 'is-positive' : 'is-negative'}>{sessionProfit.toFixed(2)} {account.currency || ''}</b></div>
