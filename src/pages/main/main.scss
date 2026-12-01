@@ -389,7 +389,7 @@
 
 .bot-builder {
     position: absolute;
-    top: 6.6rem;
+    top: 12.6rem;
     inset-inline-start: 1.6rem;
     z-index: -1;
     background: var(--general-main-1);
@@ -420,7 +420,7 @@
     }
 
     @include mobile-or-tablet-screen {
-        top: 5.6rem;
+        top: 11.6rem;
         inset-inline-start: 0;
         width: 100vw;
         height: var(--tab-content-height-mobile);
