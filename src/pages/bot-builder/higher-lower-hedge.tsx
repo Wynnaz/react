@@ -405,8 +405,8 @@ const HigherLowerHedge = () => {
         if (sessionLimitReached) { setMessage('Session limit reached. Take-profit, stop-loss, or maximum trades has been reached.'); return; }
         if (!confirmed) { setMessage('Confirm the paired-trade risk acknowledgement before Auto.'); return; }
         if (!connected) { setMessage('Connect and authorize Deriv before Auto.'); return; }
-        if (!window.confirm('Start Auto on ' + symbol.toUpperCase() + '? It will keep placing paired ' +
-            stake + ' ' + account.currency + ' Higher/Lower trades when each pair settles, until you press Stop. Both legs can lose.')) return;
+        if (!window.confirm('Start LIVE Auto on ' + symbol.toUpperCase() + '? Follow Signal requires at least 70% volatility strength. It will place up to 3 paired Higher/Lower trades this browser session, one pair at a time, with $5 session take-profit and $10 session stop-loss. Each leg uses ' +
+            stake + ' ' + account.currency + ' and ±0.20 outside barriers. Both legs can lose. Continue?')) return;
         autoRunningRef.current = true;
         setAutoRunning(true);
         setMessage('Auto started: Follow Signal, minimum strength ' + signalThreshold + '%.');
