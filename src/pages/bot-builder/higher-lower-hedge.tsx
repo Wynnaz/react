@@ -1,5 +1,6 @@
 import React from 'react';
 import { api_base } from '../../external/bot-skeleton/services/api/api-base';
+import { useApiBase } from '@/hooks/useApiBase';
 import './higher-lower-hedge.scss';
 
 const legs = [
@@ -38,8 +39,9 @@ const HigherLowerHedge = () => {
     const [busy, setBusy] = React.useState(false);
     const [message, setMessage] = React.useState('');
     const [results, setResults] = React.useState<any[]>([]);
-    const account = api_base.account_info || {};
-    const connected = Boolean(api_base.api && api_base.is_authorized);
+    const { isAuthorized, authData, connectionStatus, isAuthorizing } = useApiBase();
+    const account = authData || api_base.account_info || {};
+    const connected = Boolean(api_base.api && isAuthorized && account.currency);
 
     React.useEffect(() => {
         const api = api_base.api;
@@ -110,7 +112,7 @@ const HigherLowerHedge = () => {
     return <section className='higher-lower-hedge' aria-labelledby='higher-lower-hedge-title'>
         <header className='higher-lower-hedge__header'>
             <div><h2 id='higher-lower-hedge-title'>Higher / Lower hedge</h2><p>Paired 5-tick contracts. Both quotes are checked before purchase.</p></div>
-            <span className={connected ? 'higher-lower-hedge__status is-connected' : 'higher-lower-hedge__status'}>{connected ? 'Deriv connected' : 'Not connected'}</span>
+            <span className={connected ? 'higher-lower-hedge__status is-connected' : 'higher-lower-hedge__status'}>{connected ? 'Deriv connected' : isAuthorizing ? 'Authorizing Deriv…' : `Deriv ${connectionStatus === 'opened' ? 'not authorized' : 'disconnected'}`}</span>
         </header>
         <div className='higher-lower-hedge__grid'>
             <label>Market symbol<input value={symbol} onChange={e => setSymbol(e.target.value)} disabled={busy} /></label>
@@ -119,7 +121,8 @@ const HigherLowerHedge = () => {
         </div>
         <div className='higher-lower-hedge__legs'><div><b>Higher</b><span>CALL · +0.20 barrier · 5 ticks</span></div><div><b>Lower</b><span>PUT · −0.20 barrier · 5 ticks</span></div></div>
         <label className='higher-lower-hedge__ack'><input type='checkbox' checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />I understand both legs can lose and a partial purchase can leave directional exposure.</label>
-        <button type='button' disabled={!connected || busy || !confirmed} onClick={place}>{busy ? 'Placing paired trades…' : 'Place Higher + Lower trades'}</button>
+        <button type='button' disabled={!connected || busy || !confirmed} onClick={place}>{busy ? 'Placing paired trades…' : !connected ? 'Connect and authorize Deriv' : !confirmed ? 'Confirm risk acknowledgement to enable trading' : 'Place Higher + Lower trades'}</button>
+        {!connected && <p className='higher-lower-hedge__message' role='status'>Open the app’s Deriv account connection and authorize an account. This tab now listens for authorization updates automatically.</p>}
         {message && <p className='higher-lower-hedge__message' role='status'>{message}</p>}
         {!!results.length && <div className='higher-lower-hedge__results'>{results.map(r => <div key={r.contract_id}><b>{r.label}</b><span>#{r.contract_id}</span><span>{r.multiplier.toFixed(2)}x quote</span><span>{r.status}</span></div>)}</div>}
         <p className='higher-lower-hedge__disclaimer'>A 2.40x payout threshold is a quote filter, not a guaranteed return. Opposite contracts do not guarantee a profitable hedge.</p>
