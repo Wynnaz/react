@@ -91,7 +91,7 @@ const BotBuilder = observer(() => {
 
     return (
         <>
-            {active_tab === 1 && !is_preview_on_popup && (
+            {!is_preview_on_popup && (
                 <div style={{ display: 'flex', gap: 8, padding: '12px 16px', flexWrap: 'wrap', borderBottom: '1px solid var(--general-section-1, #e5e7eb)' }}>
                     <button type='button' onClick={() => setShowHigherLowerHedge(false)} aria-pressed={!show_higher_lower_hedge} style={{ padding: '10px 16px', borderRadius: 8, border: '1px solid var(--border-normal, #d1d5db)', fontWeight: 600, background: !show_higher_lower_hedge ? 'var(--brand-red-coral, #ff444f)' : 'var(--general-main-1, #fff)', color: !show_higher_lower_hedge ? '#fff' : 'var(--text-prominent, #111827)' }}>Bot Builder</button>
                     <button type='button' onClick={() => setShowHigherLowerHedge(true)} aria-pressed={show_higher_lower_hedge} style={{ padding: '10px 16px', borderRadius: 8, border: '1px solid var(--border-normal, #d1d5db)', fontWeight: 700, background: show_higher_lower_hedge ? 'var(--brand-red-coral, #ff444f)' : 'var(--general-main-1, #fff)', color: show_higher_lower_hedge ? '#fff' : 'var(--text-prominent, #111827)' }}>Higher / Lower Hedge</button>
