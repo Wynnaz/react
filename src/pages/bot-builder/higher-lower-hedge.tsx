@@ -21,8 +21,10 @@ const requestApi = (request: Record<string, unknown>, matches: (data: any) => bo
             // Correlate those failures to this request so the UI reports the real cause
             // instead of waiting 12 seconds and appearing not to trigger.
             const echo = data.echo_req || {};
-            const requestMatch = request.passthrough
-                ? JSON.stringify(echo.passthrough) === JSON.stringify(request.passthrough)
+            const expectedRequestId = (request.passthrough as any)?.hedge_request_id;
+            const echoedRequestId = echo.passthrough?.hedge_request_id;
+            const requestMatch = expectedRequestId
+                ? String(echoedRequestId || '') === String(expectedRequestId)
                 : request.buy !== undefined && String(echo.buy) === String(request.buy);
             if (!normalMatch && !(data.error && requestMatch)) return;
             if (data.error) finish(new Error(data.error.message || data.error.code || 'Deriv request failed.'));
@@ -384,8 +386,13 @@ const HigherLowerHedge = () => {
             setMessage('Quotes passed. Sending both buy requests…');
             const purchases = await Promise.allSettled(quotes.map(async q => {
                 const proposalId = q.proposal.id;
-                const response = await requestApi({ buy: proposalId, price: Number(q.proposal.ask_price) },
-                    data => data.msg_type === 'buy' && String(data.echo_req?.buy) === String(proposalId));
+                const buyRequestId = 'hedge-buy-' + cycleId + '-' + q.leg.contract_type;
+                const response = await requestApi({
+                    buy: proposalId,
+                    price: Number(q.proposal.ask_price),
+                    passthrough: { hedge_request_id: buyRequestId },
+                }, data => data.msg_type === 'buy' &&
+                    String(data.echo_req?.passthrough?.hedge_request_id || '') === buyRequestId);
                 const buy = response.buy;
                 if (!buy?.contract_id) throw new Error(q.leg.label + ' purchase not confirmed.');
                 const id = String(buy.contract_id);
@@ -455,7 +462,10 @@ const HigherLowerHedge = () => {
         if (!connected) { setMessage('Connect and authorize Deriv before Auto.'); return; }
         if (!window.confirm('Start LIVE Auto on ' + symbol.toUpperCase() + '? The multi-indicator straddle signal requires at least 70/100. It will place up to ' + maxTradesPerRun + ' paired Higher/Lower trades in this run, one pair at a time, with session take-profit and stop-loss protection. Each leg uses ' +
             stake + ' ' + account.currency + ' and ±0.20 outside barriers. Both legs can lose. Continue?')) return;
-        signalQualifiedRef.current = false;
+        // If the indicator is already above threshold when Auto is started,
+        // act on that live qualifying state instead of discarding it and waiting
+        // for a second crossing that may not happen immediately.
+        signalQualifiedRef.current = signalReadyRef.current && signalStrengthRef.current >= signalThreshold;
         autoRunningRef.current = true;
         setAutoRunning(true);
         setMessage('Auto armed: waiting for volatility expansion + momentum + range-breakout score ≥ ' + signalThreshold + '/100; run limit ' + maxTradesPerRun + ' pairs. A qualifying signal is latched so a one-tick score change cannot cancel the order.');
