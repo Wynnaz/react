@@ -103,10 +103,53 @@ const HigherLowerHedge = () => {
         return () => { cancelled = true; };
     }, [connected]);
 
+    const closingCyclesRef = React.useRef<Set<string>>(new Set());
+    const contractSnapshotsRef = React.useRef<Record<string, any>>({});
+    const ledgerRef = React.useRef<any[]>(ledger);
+    ledgerRef.current = ledger;
+    const profitTarget = 0.50;
+
+    const closePairAtProfit = async (cycleId: string, contracts: any[]) => {
+        if (closingCyclesRef.current.has(cycleId) || contracts.length !== 2) return;
+        closingCyclesRef.current.add(cycleId);
+        setMessage('Combined profit target reached. Sending close requests for both legs…');
+        const results = await Promise.allSettled(contracts.map(async contract => {
+            const id = String(contract.contract_id);
+            const response = await requestApi({
+                sell: Number(id), price: 0,
+                passthrough: { hedge_close_cycle: cycleId, hedge_close_contract: id },
+            }, data => data.msg_type === 'sell' && String(data.echo_req?.sell) === id);
+            const sold = response.sell;
+            if (!sold || String(sold.contract_id) !== id || !Number.isFinite(Number(sold.sold_for))) {
+                throw new Error('Deriv did not confirm the sale for contract #' + id + '.');
+            }
+            const row = ledgerRef.current.find(item => String(item.contract_id) === id);
+            const entry = Number(row?.buy_price ?? contract.buy_price ?? 0);
+            const realized = Number(sold.sold_for) - entry;
+            setLedger(current => current.map(item => String(item.contract_id) === id ? {
+                ...item, status: 'sold', is_sold: true, sold_for: Number(sold.sold_for),
+                realized_profit: realized, profit: realized, close_method: 'combined-profit-target',
+                closed_at: new Date().toISOString(), sell_transaction_id: sold.transaction_id,
+            } : item));
+            activeContractsRef.current.delete(id);
+            return { id, realized };
+        }));
+        const failures = results.filter(result => result.status === 'rejected');
+        if (failures.length) {
+            autoRunningRef.current = false;
+            setAutoRunning(false);
+            setMessage('WARNING: one or more close requests were not confirmed. Auto stopped; inspect the ledger and Deriv open positions immediately. ' +
+                failures.map((result: any) => result.reason?.message || 'Sale failed').join(' '));
+        } else {
+            const realized = results.reduce((sum, result: any) => sum + result.value.realized, 0);
+            setMessage('Both contracts sold and confirmed by Deriv. Actual combined realized profit: ' + realized.toFixed(2) + ' ' + (account.currency || '') + '.');
+        }
+    };
+
     React.useEffect(() => {
         const api = api_base.api;
         if (!api || !connected) return undefined;
-        ledger.filter(item => !item.is_sold).forEach(item => {
+        ledgerRef.current.filter(item => !item.is_sold).forEach(item => {
             activeContractsRef.current.add(String(item.contract_id));
             api.send({ proposal_open_contract: 1, contract_id: item.contract_id, subscribe: 1 });
         });
@@ -116,19 +159,37 @@ const HigherLowerHedge = () => {
             if (!contract?.contract_id) return;
             const id = String(contract.contract_id);
             const status = contract.status || (contract.is_sold ? 'sold' : 'open');
-            setLedger(current => current.map(item => item.contract_id === id ? {
+            contractSnapshotsRef.current[id] = { ...contract, contract_id: id };
+            setLedger(current => current.map(item => String(item.contract_id) === id ? {
                 ...item,
                 status,
                 buy_price: contract.buy_price ?? item.buy_price,
                 payout: contract.payout ?? item.payout,
-                profit: contract.profit ?? item.profit,
-                sell_price: contract.sell_price ?? item.sell_price,
+                profit: contract.is_sold ? (contract.profit ?? item.profit) : item.profit,
+                bid_price: contract.bid_price ?? item.bid_price,
+                sell_price: contract.bid_price ?? contract.sell_price ?? item.sell_price,
+                is_valid_to_sell: contract.is_valid_to_sell ?? item.is_valid_to_sell,
                 entry_tick: contract.entry_tick ?? item.entry_tick,
                 exit_tick: contract.exit_tick ?? item.exit_tick,
                 date_expiry: contract.date_expiry ?? item.date_expiry,
-                is_sold: Boolean(contract.is_sold || status === 'sold'),
+                is_sold: Boolean(contract.is_sold || status === 'sold' || item.is_sold),
             } : item));
             if (contract.is_sold || status === 'sold') activeContractsRef.current.delete(id);
+
+            const cycleId = String(ledgerRef.current.find(item => String(item.contract_id) === id)?.cycle_id || '');
+            if (cycleId && !closingCyclesRef.current.has(cycleId)) {
+                const pair = ledgerRef.current.filter(item => String(item.cycle_id) === cycleId && !item.is_sold);
+                const livePair = pair.map(item => contractSnapshotsRef.current[String(item.contract_id)]);
+                if (pair.length === 2 && livePair.every(item => item &&
+                    (item.is_valid_to_sell === 1 || item.is_valid_to_sell === true) &&
+                    Number.isFinite(Number(item.bid_price)) && Number(item.bid_price) > 0)) {
+                    const combined = livePair.reduce((sum, item) => {
+                        const row = pair.find(p => String(p.contract_id) === String(item.contract_id));
+                        return sum + Number(item.bid_price) - Number(item.buy_price ?? row?.buy_price);
+                    }, 0);
+                    if (combined >= profitTarget) void closePairAtProfit(cycleId, livePair);
+                }
+            }
         });
         return () => sub.unsubscribe();
     }, [connected]);
@@ -248,13 +309,16 @@ const HigherLowerHedge = () => {
         setMessage('Stop requested. Already-open contracts will continue to expiry and remain in the ledger.');
     };
 
-    const totalProfit = ledger.reduce((sum, item) => sum + (item.profit == null ? 0 : Number(item.profit)), 0);
+    const totalProfit = ledger.reduce((sum, item) => {
+        const realized = item.realized_profit ?? (item.is_sold ? item.profit : null);
+        return sum + (realized == null ? 0 : Number(realized));
+    }, 0);
     const settledCount = ledger.filter(item => item.is_sold).length;
     const openCount = ledger.filter(item => !item.is_sold).length;
 
     return <section className='higher-lower-hedge' aria-labelledby='higher-lower-hedge-title'>
         <header className='higher-lower-hedge__header'>
-            <div><h2 id='higher-lower-hedge-title'>Higher / Lower hedge</h2><p>Paired 5-tick contracts. Trade outcomes are recorded below.</p></div>
+            <div><h2 id='higher-lower-hedge-title'>Higher / Lower hedge</h2><p>Paired 5-tick contracts. Both legs are automatically sold when their combined live close value reaches +0.50 in the account currency.</p></div>
             <span className={connected ? 'higher-lower-hedge__status is-connected' : 'higher-lower-hedge__status'}>{connected ? 'Deriv connected' : isAuthorizing ? 'Authorizing Deriv…' : 'Deriv ' + (connectionStatus === 'opened' ? 'not authorized' : 'disconnected')}</span>
         </header>
         <div className='higher-lower-hedge__grid'>
@@ -289,18 +353,18 @@ const HigherLowerHedge = () => {
             </div>
             {!ledger.length ? <p className='higher-lower-hedge__empty'>No trades recorded yet. Place a pair or start Auto to populate the ledger.</p> :
                 <div className='higher-lower-hedge__table-wrap'><table className='higher-lower-hedge__table'>
-                    <thead><tr><th>Contract</th><th>Market</th><th>Stake</th><th>Potential payout</th><th>Result</th><th>Status</th></tr></thead>
+                    <thead><tr><th>Contract</th><th>Market</th><th>Stake</th><th>Potential payout</th><th>Realized P/L</th><th>Status</th></tr></thead>
                     <tbody>{ledger.map(item => <tr key={item.contract_id}>
                         <td><b>{item.label}</b><small>#{item.contract_id}</small></td>
                         <td>{item.market}</td>
                         <td>{Number(item.buy_price ?? item.stake).toFixed(2)}</td>
                         <td>{Number(item.payout || 0).toFixed(2)}</td>
-                        <td className={item.profit == null ? '' : Number(item.profit) >= 0 ? 'is-positive' : 'is-negative'}>{item.profit == null ? '—' : (Number(item.profit) > 0 ? '+' : '') + Number(item.profit).toFixed(2)}</td>
+                        <td className={(item.realized_profit ?? (item.is_sold ? item.profit : null)) == null ? '' : Number(item.realized_profit ?? item.profit) >= 0 ? 'is-positive' : 'is-negative'}>{(item.realized_profit ?? (item.is_sold ? item.profit : null)) == null ? 'Open' : (Number(item.realized_profit ?? item.profit) > 0 ? '+' : '') + Number(item.realized_profit ?? item.profit).toFixed(2)}</td>
                         <td>{item.is_sold ? 'Settled' : 'Open'}</td>
                     </tr>)}</tbody>
                 </table></div>}
         </div>
-        <p className='higher-lower-hedge__disclaimer'>Auto repeats after both contracts settle and stops on quote rejection, API error, partial purchase, or connection loss. Stop Auto does not close open contracts. A paired trade is not a guaranteed hedge; both legs can lose.</p>
+        <p className='higher-lower-hedge__disclaimer'>Combined profit protection: when both legs are sellable and their combined live bid value minus combined purchase cost reaches +0.50 in the account currency, the app sends a sell request for each contract. Each ledger result is updated only after Deriv confirms that contract's sale, using sold_for minus buy_price. Two sells are not atomic; if either sale fails, Auto stops and you must check Deriv open positions. If the target is not reached before expiry, contracts settle normally. Auto also stops on quote rejection, API error, partial purchase, or connection loss. A paired trade is not a guaranteed hedge; both legs can lose.</p>
     </section>;
 };
 export default HigherLowerHedge;
