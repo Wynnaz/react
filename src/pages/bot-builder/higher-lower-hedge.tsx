@@ -118,9 +118,9 @@ const HigherLowerHedge = () => {
             const response = await requestApi({
                 sell: Number(id), price: 0,
                 passthrough: { hedge_close_cycle: cycleId, hedge_close_contract: id },
-            }, data => data.msg_type === 'sell' && String(data.echo_req?.sell) === id);
+            }, data => (data.msg_type === 'sell' || Boolean(data.error)) && String(data.echo_req?.sell) === id);
             const sold = response.sell;
-            if (!sold || String(sold.contract_id) !== id || !Number.isFinite(Number(sold.sold_for))) {
+            if (!sold || !Number.isFinite(Number(sold.sold_for))) {
                 throw new Error('Deriv did not confirm the sale for contract #' + id + '.');
             }
             const row = ledgerRef.current.find(item => String(item.contract_id) === id);
