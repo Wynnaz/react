@@ -4,8 +4,8 @@ import { useApiBase } from '@/hooks/useApiBase';
 import './higher-lower-hedge.scss';
 
 const legs = [
-    { label: 'Higher', contract_type: 'CALL', barrier: '+0.20' },
-    { label: 'Lower', contract_type: 'PUT', barrier: '-0.20' },
+    { label: 'Higher', contract_type: 'HIGHER', barrier: '+0.20' },
+    { label: 'Lower', contract_type: 'LOWER', barrier: '-0.20' },
 ];
 
 const requestApi = (request: Record<string, unknown>, matches: (data: any) => boolean) =>
