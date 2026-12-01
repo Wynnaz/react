@@ -62,16 +62,29 @@ const HigherLowerHedge = () => {
         }
         let cancelled = false;
         setMarketsLoading(true);
-        requestApi({ active_symbols: 'brief', product_type: 'basic' }, data => data.msg_type === 'active_symbols')
+        requestApi({
+            active_symbols: 'brief',
+            contract_type: ['HIGHER', 'LOWER'],
+        }, data => data.msg_type === 'active_symbols')
             .then(response => {
                 const rows = Array.isArray(response.active_symbols) ? response.active_symbols : [];
                 const available = rows
-                    .filter((item: any) => item?.symbol && !item.is_trading_suspended)
-                    .map((item: any) => ({
-                        symbol: String(item.symbol),
-                        label: String(item.display_name || item.symbol),
-                        group: [item.market_display_name, item.submarket_display_name].filter(Boolean).join(' · ') || 'Other markets',
-                    }))
+                    .map((item: any) => {
+                        const marketSymbol = item?.underlying_symbol || item?.symbol;
+                        const marketName = item?.underlying_symbol_name || item?.display_name || marketSymbol;
+                        const marketGroup = [
+                            item?.market_display_name || item?.market,
+                            item?.submarket_display_name || item?.submarket || item?.subgroup_display_name || item?.subgroup,
+                        ].filter(Boolean).join(' · ');
+                        return marketSymbol ? {
+                            symbol: String(marketSymbol),
+                            label: String(marketName),
+                            group: marketGroup || 'Other markets',
+                            suspended: Number(item?.is_trading_suspended) === 1,
+                        } : null;
+                    })
+                    .filter((item: any) => item && !item.suspended)
+                    .map(({ symbol, label, group }: { symbol: string; label: string; group: string }) => ({ symbol, label, group }))
                     .filter((item: { symbol: string }, index: number, all: { symbol: string }[]) =>
                         all.findIndex(candidate => candidate.symbol === item.symbol) === index)
                     .sort((a: { group: string; label: string; symbol: string }, b: { group: string; label: string; symbol: string }) =>
