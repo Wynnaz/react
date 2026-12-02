@@ -3,6 +3,7 @@ import { observer } from 'mobx-react-lite';
 import { api_base } from '@/external/bot-skeleton';
 import { useStore } from '@/hooks/useStore';
 import { useApiBase } from '@/hooks/useApiBase';
+import HigherLowerHedge from '../../pages/bot-builder/higher-lower-hedge';
 import './gpt-continuous-indices.scss';
 
 const MARKETS = [
@@ -390,6 +391,7 @@ const GPTContinuousIndices = observer(() => {
                     ['overview', 'Overview'],
                     ['signals', 'Signals'],
                     ['trading', 'Trading'],
+                    ['hedge', 'Higher/Lower Hedge'],
                     ['history', 'Trade history'],
                 ].map(([key, label]) => (
                     <button key={key} className={activeTab === key ? 'is-active' : ''} onClick={() => setActiveTab(key)}>{label}</button>
@@ -519,6 +521,8 @@ const GPTContinuousIndices = observer(() => {
                     </div>
                 </div>
             )}
+
+            {activeTab === 'hedge' && <HigherLowerHedge />}
 
             {activeTab === 'history' && (
                 <div className='gpt-ci__panel'>
