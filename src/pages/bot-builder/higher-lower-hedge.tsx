@@ -41,6 +41,8 @@ const HigherLowerHedge = () => {
     const [markets, setMarkets] = React.useState<Array<{ symbol: string; label: string; group: string }>>([]);
     const [marketsLoading, setMarketsLoading] = React.useState(false);
     const [stake, setStake] = React.useState('0.35');
+    const [durationSeconds, setDurationSeconds] = React.useState('15');
+    const [chartTicks, setChartTicks] = React.useState<number[]>([]);
     const [signalStrength, setSignalStrength] = React.useState(0);
     const [signalMetrics, setSignalMetrics] = React.useState({ atr: 'Waiting', bollinger: 'Waiting', ema: 'Waiting', breakout: false });
     const [maxTradesPerRun, setMaxTradesPerRun] = React.useState('5');
@@ -69,7 +71,11 @@ const HigherLowerHedge = () => {
     const [signalThreshold, setSignalThreshold] = React.useState(50);
     const signalThresholdRef = React.useRef(signalThreshold);
     signalThresholdRef.current = signalThreshold;
-    const sessionTakeProfit = 5;
+    const [sessionTakeProfit, setSessionTakeProfit] = React.useState(() => {
+        try { return typeof window === 'undefined' ? '5' : window.localStorage.getItem('hl_hedge_session_take_profit') || '5'; }
+        catch { return '5'; }
+    });
+    const sessionTakeProfitValue = Number(sessionTakeProfit);
     const sessionStopLoss = 10;
     const [minimumMultiplier, setMinimumMultiplier] = React.useState('1.01');
     const [confirmed, setConfirmed] = React.useState(false);
@@ -89,6 +95,10 @@ const HigherLowerHedge = () => {
     React.useEffect(() => {
         try { window.localStorage.setItem('higher_lower_hedge_ledger', JSON.stringify(ledger)); } catch { /* storage may be unavailable */ }
     }, [ledger]);
+
+    React.useEffect(() => {
+        try { window.localStorage.setItem('hl_hedge_session_take_profit', sessionTakeProfit); } catch { /* storage may be unavailable */ }
+    }, [sessionTakeProfit]);
 
     React.useEffect(() => {
         if (!connected) {
@@ -160,8 +170,9 @@ const HigherLowerHedge = () => {
             if (data.subscription?.id) tickSubscriptionId = data.subscription.id;
             const quote = Number(data.tick.quote);
             if (!Number.isFinite(quote)) return;
-            const ticks = [...signalTicksRef.current, quote].slice(-31);
+            const ticks = [...signalTicksRef.current, quote].slice(-120);
             signalTicksRef.current = ticks;
+            setChartTicks(ticks);
             if (ticks.length < 27) {
                 signalReadyRef.current = false;
                 signalStrengthRef.current = 0;
@@ -232,7 +243,7 @@ const HigherLowerHedge = () => {
     const sessionProfit = ledger
         .filter(item => new Date(item.opened_at || 0).getTime() >= sessionStartedAt && item.is_sold)
         .reduce((sum, item) => sum + Number(item.realized_profit ?? item.profit ?? 0), 0);
-    const sessionLimitReached = sessionProfit >= sessionTakeProfit || sessionProfit <= -sessionStopLoss;
+    const sessionLimitReached = (Number.isFinite(sessionTakeProfitValue) && sessionTakeProfitValue > 0 && sessionProfit >= sessionTakeProfitValue) || sessionProfit <= -sessionStopLoss;
     const autoRunLimitReached = autoTradesPlaced >= Number(maxTradesPerRun);
 
     React.useEffect(() => {
@@ -243,13 +254,13 @@ const HigherLowerHedge = () => {
         if (autoRunning && sessionLimitReached) {
             autoRunningRef.current = false;
             setAutoRunning(false);
-            setMessage(sessionProfit >= sessionTakeProfit
+            setMessage(sessionTakeProfitValue > 0 && sessionProfit >= sessionTakeProfitValue
                 ? 'Auto stopped: session take-profit reached.'
                 : sessionProfit <= -sessionStopLoss
                     ? 'Auto stopped: session stop-loss reached.'
                     : 'Auto stopped: selected run limit of ' + maxTradesPerRun + ' hedge pairs reached.');
         }
-    }, [autoRunning, sessionLimitReached, sessionProfit]);
+    }, [autoRunning, sessionLimitReached, sessionProfit, sessionTakeProfitValue]);
 
     const closePairAtProfit = async (cycleId: string, contracts: any[]) => {
         if (closingCyclesRef.current.has(cycleId) || contracts.length !== 2) return;
@@ -384,8 +395,8 @@ const HigherLowerHedge = () => {
         const target = Number(minimumMultiplier);
         const market = symbol.trim().toUpperCase();
         if (!connected) { setMessage('Connect and authorize Deriv first.'); return false; }
-        if (!market || !Number.isFinite(amount) || amount <= 0 || !Number.isFinite(target) || target <= 1) {
-            setMessage('Enter a valid symbol, positive stake, and payout multiple above 1.'); return false;
+        if (!market || !Number.isFinite(amount) || amount <= 0 || !Number.isFinite(target) || target <= 1 || !Number.isFinite(sessionTakeProfitValue) || sessionTakeProfitValue <= 0) {
+            setMessage('Enter a valid market, positive stake, payout multiple above 1, and session take-profit greater than zero.'); return false;
         }
         if (!confirmed) { setMessage('Confirm the paired-trade risk acknowledgement.'); return false; }
         if (sessionLimitReached) { setMessage('Session limit reached. Take-profit, stop-loss, or maximum trades has been reached.'); return false; }
@@ -406,7 +417,7 @@ const HigherLowerHedge = () => {
                 const requestId = 'hedge-' + cycleId + '-' + i;
                 const response = await requestApi({
                     proposal: 1, amount, basis: 'stake', contract_type: leg.contract_type,
-                    currency: account.currency, duration: 5, duration_unit: 't',
+                    currency: account.currency, duration: Number(durationSeconds), duration_unit: 's',
                     underlying_symbol: market, barrier: leg.barrier,
                     passthrough: { hedge_request_id: requestId },
                 }, 'proposal');
@@ -415,14 +426,21 @@ const HigherLowerHedge = () => {
                     throw new Error('Invalid ' + leg.label + ' proposal returned by Deriv.');
                 return { leg, proposal, multiplier: Number(proposal.payout) / Number(proposal.ask_price) };
             }));
+            const totalEntryCost = quotes.reduce((sum, q) => sum + Number(q.proposal.ask_price), 0);
+            const higherWinsNet = Number(quotes.find(q => q.leg.contract_type === 'HIGHER')?.proposal.payout || 0) - totalEntryCost;
+            const lowerWinsNet = Number(quotes.find(q => q.leg.contract_type === 'LOWER')?.proposal.payout || 0) - totalEntryCost;
             const rejectedQuotes = quotes.filter(q => q.multiplier < target);
             if (rejectedQuotes.length) {
                 setMessage('No trades placed. Quote below ' + target.toFixed(2) + 'x: ' +
                     rejectedQuotes.map(q => q.leg.label + ' ' + q.multiplier.toFixed(2) + 'x').join(', ') + '.');
                 return false;
             }
+            if (higherWinsNet <= 0 || lowerWinsNet <= 0) {
+                setMessage('No trade: the live quotes do not cover the combined entry cost on both outcomes. If Higher wins: ' + higherWinsNet.toFixed(2) + ' ' + account.currency + '; if Lower wins: ' + lowerWinsNet.toFixed(2) + ' ' + account.currency + '. Both legs can still lose if expiry is between the barriers.');
+                return false;
+            }
 
-            setMessage('Quotes passed. Sending both buy requests…');
+            setMessage('Payout check passed for ' + durationSeconds + 's. Higher wins: +' + higherWinsNet.toFixed(2) + '; Lower wins: +' + lowerWinsNet.toFixed(2) + ' ' + account.currency + '. Sending both buy requests…');
             const purchases = await Promise.allSettled(quotes.map(async q => {
                 const proposalId = q.proposal.id;
                 const buyRequestId = 'hedge-buy-' + cycleId + '-' + q.leg.contract_type;
@@ -498,7 +516,7 @@ const HigherLowerHedge = () => {
         if (sessionLimitReached) { setMessage('Session risk limit reached. Take-profit or stop-loss has been reached.'); return; }
         if (!confirmed) { setMessage('Confirm the paired-trade risk acknowledgement before Auto.'); return; }
         if (!connected) { setMessage('Connect and authorize Deriv before Auto.'); return; }
-        if (!window.confirm('Start LIVE Auto on ' + symbol.toUpperCase() + '? The multi-indicator straddle signal requires at least ' + signalThreshold + '/100. It will place up to ' + maxTradesPerRun + ' paired Higher/Lower trades in this run, one pair at a time, with session take-profit and stop-loss protection. Each leg uses ' +
+        if (!window.confirm('Start LIVE Auto on ' + symbol.toUpperCase() + '? The multi-indicator straddle signal requires at least ' + signalThreshold + '/100. It will place up to ' + maxTradesPerRun + ' paired Higher/Lower trades in this run, one pair at a time, with session take-profit ' + sessionTakeProfitValue + ' and stop-loss protection. Each pair uses ' + durationSeconds + ' seconds. Each leg uses '
             stake + ' ' + account.currency + ' and ±0.20 outside barriers. Both legs can lose. Continue?')) return;
         // Keep any qualifying signal already latched by the live tick stream.
         // The signal is consumed only when placeTrades begins its order attempt.
@@ -554,10 +572,31 @@ const HigherLowerHedge = () => {
                     : <option value={symbol}>{symbol}</option>}
             </select><small>{marketsLoading ? 'Loading available Deriv markets…' : markets.length ? markets.length + ' active markets available' : 'Connect to Deriv to load markets'}</small></label>
             <label>Stake per leg ({account.currency || 'currency'})<input type='number' min='0.35' step='0.01' value={stake} onChange={e => setStake(e.target.value)} disabled={busy || autoRunning} /></label>
+            <label>Contract duration<select value={durationSeconds} onChange={e => setDurationSeconds(e.target.value)} disabled={busy || autoRunning}><option value='15'>15 seconds</option><option value='30'>30 seconds</option><option value='50'>50 seconds</option><option value='60'>60 seconds</option></select><small>Quotes and payout checks are refreshed before every pair.</small></label>
+            <label>Session take-profit ({account.currency || 'currency'})<input type='number' min='0.01' step='0.01' value={sessionTakeProfit} onChange={e => setSessionTakeProfit(e.target.value)} disabled={autoRunning || busy} /><small>Auto stops when realized session P/L reaches this amount.</small></label>
             <label>Minimum payout multiple<input type='number' min='1.01' step='0.01' value={minimumMultiplier} onChange={e => setMinimumMultiplier(e.target.value)} disabled={busy || autoRunning} /><small>Default 1.01× so valid live quotes are not unnecessarily filtered out.</small></label>
             <label>Hedge pairs per Auto run<select value={maxTradesPerRun} onChange={e => setMaxTradesPerRun(e.target.value)} disabled={busy || autoRunning}><option value='1'>1 pair (2 contracts)</option><option value='2'>2 pairs (4 contracts)</option><option value='3'>3 pairs (6 contracts)</option><option value='5'>5 pairs (10 contracts)</option><option value='10'>10 pairs (20 contracts)</option><option value='20'>20 pairs (40 contracts)</option></select><small>One pair at a time. Session P/L limits still apply.</small></label>
         </div>
-        <div className='higher-lower-hedge__legs'><div><b>Higher — outside</b><span>HIGHER · +0.20 barrier · 5 ticks</span></div><div><b>Lower — outside</b><span>LOWER · −0.20 barrier · 5 ticks</span></div></div>
+        <div className='higher-lower-hedge__legs'><div><b>Higher — outside</b><span>HIGHER · +0.20 barrier · {durationSeconds}s</span></div><div><b>Lower — outside</b><span>LOWER · −0.20 barrier · {durationSeconds}s</span></div></div>
+        <div className='higher-lower-hedge__chart-panel'>
+            <div className='higher-lower-hedge__chart-head'><div><b>Live market chart</b><small>{symbol} · live Deriv tick stream</small></div><strong>{chartTicks.length ? chartTicks[chartTicks.length - 1].toFixed(2) : 'Waiting for ticks'}</strong></div>
+            {chartTicks.length > 1 ? (() => {
+                const values = chartTicks.slice(-120);
+                const min = Math.min(...values);
+                const max = Math.max(...values);
+                const range = Math.max(max - min, 0.0000001);
+                const yFor = (value: number) => 230 - ((value - min) / range) * 200;
+                const points = values.map((value, index) => `${(index / (values.length - 1)) * 980 + 10},${yFor(value)}`).join(' ');
+                const entry = ledger.find(item => !item.is_sold && Number.isFinite(Number(item.entry_tick)));
+                return <svg className='higher-lower-hedge__chart' viewBox='0 0 1000 250' role='img' aria-label='Live price chart with open trade entry level'>
+                    {[30, 80, 130, 180, 230].map(y => <line key={y} x1='0' x2='1000' y1={y} y2={y} className='chart-grid-line' />)}
+                    {entry && Number(entry.entry_tick) >= min && Number(entry.entry_tick) <= max && <line x1='0' x2='1000' y1={yFor(Number(entry.entry_tick))} y2={yFor(Number(entry.entry_tick))} className='chart-entry-line' />}
+                    <polyline points={points} className='chart-price-line' />
+                    <circle cx='990' cy={yFor(values[values.length - 1])} r='5' className='chart-last-point' />
+                </svg>;
+            })() : <div className='higher-lower-hedge__chart-empty'>Waiting for live ticks from Deriv to draw the chart…</div>}
+            <small>Chart shows recent live ticks. The dashed entry level appears when Deriv supplies an open contract entry tick.</small>
+        </div>
         <div className='higher-lower-hedge__signal-panel'>
             <div><span>Volatility signal strength</span><b>{signalStrength}%</b></div>
             <label className='higher-lower-hedge__threshold'>Minimum signal threshold <b>{signalThreshold}/100</b><input type='range' min='35' max='85' step='5' value={signalThreshold} disabled={autoRunning || busy} onChange={e => {
@@ -574,7 +613,7 @@ const HigherLowerHedge = () => {
             <div><span>Session P/L</span><b className={sessionProfit >= 0 ? 'is-positive' : 'is-negative'}>{sessionProfit.toFixed(2)} {account.currency || ''}</b></div>
             <div><span>Pairs this session</span><b>{sessionTrades}</b></div>
             <div><span>Pairs this Auto run</span><b>{autoTradesPlaced} / {maxTradesPerRun}</b></div>
-            <div><span>Take profit</span><b>+{sessionTakeProfit.toFixed(2)}</b></div>
+            <div><span>Take profit</span><b>+{Number.isFinite(sessionTakeProfitValue) ? sessionTakeProfitValue.toFixed(2) : '—'}</b></div>
             <div><span>Stop loss</span><b>−{sessionStopLoss.toFixed(2)}</b></div>
         </div>
         <label className='higher-lower-hedge__ack'><input type='checkbox' checked={confirmed} onChange={e => setConfirmed(e.target.checked)} disabled={autoRunning} />I understand both legs can lose and a partial purchase can leave directional exposure.</label>
@@ -613,7 +652,7 @@ const HigherLowerHedge = () => {
                     </tr>)}</tbody>
                 </table></div>}
         </div>
-        <p className='higher-lower-hedge__disclaimer'>Live strategy settings: stake per leg as entered; adjustable multi-indicator trigger using tick ATR expansion, Bollinger width, EMA 5/13 spread and range breakout; selectable Auto run size; +5 session take-profit; −10 session stop-loss; one open pair at a time; ±0.20 outside barriers; 5-tick duration. Combined profit protection: when both legs are sellable and their combined live bid value minus combined purchase cost reaches +0.50 in the account currency, the app sends a sell request for each contract. Each ledger result is updated only after Deriv confirms that contract's sale, using sold_for minus buy_price. Two sells are not atomic; if either sale fails, Auto stops and you must check Deriv open positions. If the target is not reached before expiry, contracts settle normally. Auto also stops on quote rejection, API error, partial purchase, or connection loss. A paired trade is not a guaranteed hedge; both legs can lose.</p>
+        <p className='higher-lower-hedge__disclaimer'>Live strategy settings: stake per leg as entered; user-adjustable session take-profit; −10 session stop-loss; selectable 15/30/50/60-second duration; one open pair at a time; ±0.20 outside barriers; payout viability check calculates each winning-side payout minus both entry costs before purchase. Combined profit protection: when both legs are sellable and their combined live bid value minus combined purchase cost reaches +0.50 in the account currency, the app sends a sell request for each contract. Each ledger result is updated only after Deriv confirms that contract's sale, using sold_for minus buy_price. Two sells are not atomic; if either sale fails, Auto stops and you must check Deriv open positions. If the target is not reached before expiry, contracts settle normally. Auto also stops on quote rejection, API error, partial purchase, or connection loss. A paired trade is not a guaranteed hedge; both legs can lose.</p>
     </section>;
 };
 export default HigherLowerHedge;
