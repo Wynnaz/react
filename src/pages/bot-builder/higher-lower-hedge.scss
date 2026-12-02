@@ -142,3 +142,15 @@
   .higher-lower-hedge__chart{min-height:170px}
   .higher-lower-hedge__table-wrap{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;touch-action:pan-x}
 }
+
+
+.higher-lower-hedge__compare{margin:14px 0;padding:14px;border:1px solid var(--border-normal,#dce1e9);border-radius:14px;background:var(--general-main-1,#fff);display:flex;flex-direction:column;gap:10px;min-width:0}
+.higher-lower-hedge__compare>div:first-child{display:flex;flex-direction:column;gap:4px}
+.higher-lower-hedge__compare>div:first-child b{font-size:15px}
+.higher-lower-hedge__compare small{font-size:11px;line-height:1.5;color:var(--text-general,#687386)}
+.higher-lower-hedge__compare button{min-height:44px;align-self:flex-start}
+.higher-lower-hedge__compare button.is-apply-market{background:#1769aa}
+.higher-lower-hedge__compare-table{width:100%;overflow-x:auto}
+.higher-lower-hedge__compare-table .compare-row{display:grid;grid-template-columns:minmax(130px,1.4fr) repeat(3,minmax(100px,1fr));gap:8px;align-items:center;min-width:450px;padding:9px 6px;border-bottom:1px solid var(--border-normal,#e5e7eb);font-size:12px;font-variant-numeric:tabular-nums}
+.higher-lower-hedge__compare-table .compare-head{font-size:10px;font-weight:700;color:var(--text-general,#687386)}
+@media(max-width:600px){.higher-lower-hedge__compare{padding:12px}.higher-lower-hedge__compare button{width:100%;align-self:stretch}.higher-lower-hedge__compare-table .compare-row{grid-template-columns:minmax(120px,1.2fr) repeat(3,minmax(85px,1fr));min-width:390px}}
