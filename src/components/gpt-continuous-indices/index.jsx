@@ -329,6 +329,7 @@ const GPTContinuousIndices = observer(() => {
             if (!confirmed) return;
             setLiveRiskAcknowledged(true);
         }
+        if (!autoEnabled && lastTick) lastAutoEpoch.current = lastTick.epoch;
         setAutoEnabled(value => !value);
     };
 
