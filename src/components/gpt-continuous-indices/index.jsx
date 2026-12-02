@@ -40,7 +40,9 @@ const calculateIndicators = quotes => {
     const gains = recentChanges.filter(value => value > 0).reduce((sum, value) => sum + value, 0);
     const losses = Math.abs(recentChanges.filter(value => value < 0).reduce((sum, value) => sum + value, 0));
     const rsi = losses === 0 ? (gains > 0 ? 100 : 50) : 100 - 100 / (1 + gains / losses);
-    const macdLine = emaSeries(values, 12).map((value, index) => value - emaSeries(values, 26)[index]);
+    const macdFast = emaSeries(values, 12);
+    const macdSlow = emaSeries(values, 26);
+    const macdLine = macdFast.map((value, index) => value - macdSlow[index]);
     const macdSignal = emaSeries(macdLine, 9);
     const macdHistogram = macdLine[macdLine.length - 1] - macdSignal[macdSignal.length - 1];
     const atr = recentChanges.reduce((sum, value) => sum + Math.abs(value), 0) / Math.max(1, recentChanges.length);
@@ -133,7 +135,6 @@ const GPTContinuousIndices = observer(() => {
     const chartHeight = 250;
     const chartWidth = 1000;
     const chartPath = buildPath(chartValues, chartWidth, chartHeight, chartMin - chartPadding, chartMax + chartPadding);
-    const chartOffset = ticks.length - chartValues.length;
     const ema9Path = indicators && showEma
         ? buildPath(indicators.ema9Series.slice(-100), chartWidth, chartHeight, chartMin - chartPadding, chartMax + chartPadding)
         : '';
