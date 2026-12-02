@@ -42,6 +42,8 @@ const HigherLowerHedge = () => {
     const [marketsLoading, setMarketsLoading] = React.useState(false);
     const [stake, setStake] = React.useState('0.35');
     const [chartTicks, setChartTicks] = React.useState<number[]>([]);
+    const [marketComparison, setMarketComparison] = React.useState<any>(null);
+    const [compareLoading, setCompareLoading] = React.useState(false);
     const [signalStrength, setSignalStrength] = React.useState(0);
     const [signalMetrics, setSignalMetrics] = React.useState({ atr: 'Waiting', bollinger: 'Waiting', ema: 'Waiting', breakout: false });
     const [maxTradesPerRun, setMaxTradesPerRun] = React.useState('5');
@@ -391,6 +393,47 @@ const HigherLowerHedge = () => {
         };
     }, [connected]);
 
+    const compareV15V50 = async () => {
+        if (!connected || !account.currency) { setMessage('Connect and authorize Deriv before comparing live market payouts.'); return; }
+        const amount = Number(stake);
+        if (!Number.isFinite(amount) || amount <= 0) { setMessage('Enter a valid stake per leg first.'); return; }
+        const symbols = [
+            { symbol: '1HZ15V', label: 'Volatility 15 (1s)' },
+            { symbol: '1HZ50V', label: 'Volatility 50 (1s)' },
+        ];
+        const unavailable = symbols.filter(item => !markets.some(market => market.symbol === item.symbol));
+        if (unavailable.length) { setMessage('These markets are not available for Higher/Lower on this account: ' + unavailable.map(item => item.label).join(', ') + '.'); return; }
+        setCompareLoading(true);
+        setMarketComparison(null);
+        setMessage('Requesting live 5-tick Higher and Lower proposals for Volatility 15 (1s) and Volatility 50 (1s)…');
+        try {
+            const rows = await Promise.all(symbols.map(async market => {
+                const quotes = await Promise.all(legs.map(async leg => {
+                    const response = await requestApi({
+                        proposal: 1, amount, basis: 'stake', contract_type: leg.contract_type,
+                        currency: account.currency, duration: 5, duration_unit: 't',
+                        underlying_symbol: market.symbol, barrier: leg.barrier,
+                    }, 'proposal');
+                    const proposal = response.proposal;
+                    if (!proposal?.id || !(Number(proposal.ask_price) > 0) || !(Number(proposal.payout) > 0)) throw new Error('Invalid ' + leg.label + ' quote for ' + market.label + '.');
+                    return { type: leg.contract_type, ask: Number(proposal.ask_price), payout: Number(proposal.payout), multiplier: Number(proposal.payout) / Number(proposal.ask_price) };
+                }));
+                const totalCost = quotes.reduce((sum, quote) => sum + quote.ask, 0);
+                const higherNet = quotes.find(q => q.type === 'HIGHER')!.payout - totalCost;
+                const lowerNet = quotes.find(q => q.type === 'LOWER')!.payout - totalCost;
+                return { ...market, totalCost, higherNet, lowerNet, worstCase: Math.min(higherNet, lowerNet), higher: quotes.find(q => q.type === 'HIGHER'), lower: quotes.find(q => q.type === 'LOWER') };
+            }));
+            const ranked = [...rows].sort((a, b) => b.worstCase - a.worstCase);
+            const best = ranked[0];
+            setMarketComparison({ rows, recommended: best.symbol, bothProfitable: rows.some(row => row.higherNet > 0 && row.lowerNet > 0), stake: amount, currency: account.currency, checkedAt: new Date().toISOString() });
+            setMessage(best.worstCase > 0
+                ? best.label + ' currently has the stronger worst-case one-leg-win payout after both stakes. This is a quote comparison, not a win-probability forecast.'
+                : 'Neither market currently covers both stakes on both possible one-leg-win outcomes. Do not treat either quote as a guaranteed profitable hedge.');
+        } catch (error: any) {
+            setMessage('Market comparison failed: ' + (error?.message || 'Deriv did not return all four quotes.'));
+        } finally { setCompareLoading(false); }
+    };
+
     const placeTrades = async (automatic = false): Promise<boolean> => {
         const amount = Number(stake);
         const target = Number(minimumMultiplier);
@@ -575,6 +618,18 @@ const HigherLowerHedge = () => {
             <label>Session take-profit ({account.currency || 'currency'})<input type='number' min='0.01' step='0.01' value={sessionTakeProfit} onChange={e => setSessionTakeProfit(e.target.value)} disabled={autoRunning || busy} /><small>Auto stops when realized session P/L reaches this amount.</small></label>
             <label>Minimum payout multiple<input type='number' min='1.01' step='0.01' value={minimumMultiplier} onChange={e => setMinimumMultiplier(e.target.value)} disabled={busy || autoRunning} /><small>Default 1.01× so valid live quotes are not unnecessarily filtered out.</small></label>
             <label>Hedge pairs per Auto run<select value={maxTradesPerRun} onChange={e => setMaxTradesPerRun(e.target.value)} disabled={busy || autoRunning}><option value='1'>1 pair (2 contracts)</option><option value='2'>2 pairs (4 contracts)</option><option value='3'>3 pairs (6 contracts)</option><option value='5'>5 pairs (10 contracts)</option><option value='10'>10 pairs (20 contracts)</option><option value='20'>20 pairs (40 contracts)</option></select><small>One pair at a time. Session P/L limits still apply.</small></label>
+        </div>
+        <div className='higher-lower-hedge__compare'>
+            <div><b>Compare 15 (1s) vs 50 (1s)</b><small>Live Deriv quotes · same stake · Higher + Lower · 5 ticks</small></div>
+            <button type='button' disabled={!connected || compareLoading || busy || autoRunning || openCount > 0} onClick={compareV15V50}>{compareLoading ? 'Comparing live payouts…' : 'Compare market payouts'}</button>
+            {marketComparison && <>
+                <div className='higher-lower-hedge__compare-table'>
+                    <div className='compare-row compare-head'><span>Market</span><span>Higher wins</span><span>Lower wins</span><span>Worst side</span></div>
+                    {marketComparison.rows.map((row: any) => <div className='compare-row' key={row.symbol}><b>{row.label}</b><span className={row.higherNet > 0 ? 'is-positive' : 'is-negative'}>{row.higherNet.toFixed(2)} {marketComparison.currency}</span><span className={row.lowerNet > 0 ? 'is-positive' : 'is-negative'}>{row.lowerNet.toFixed(2)} {marketComparison.currency}</span><b className={row.worstCase > 0 ? 'is-positive' : 'is-negative'}>{row.worstCase.toFixed(2)}</b></div>)}
+                </div>
+                <small>Based on stake {marketComparison.stake.toFixed(2)} {marketComparison.currency}. Worst side is the smaller of the two projected net outcomes. Quotes can change before purchase.</small>
+                <button type='button' className='is-apply-market' disabled={busy || autoRunning || openCount > 0} onClick={() => { setSymbol(marketComparison.recommended); setMessage('Selected ' + marketComparison.recommended + ' from the latest live payout comparison. Quotes will be refreshed before any trade.'); }}>Use higher-ranked market: {marketComparison.recommended}</button>
+            </>}
         </div>
         <div className='higher-lower-hedge__legs'><div><b>Higher — outside</b><span>HIGHER · +0.20 barrier · 5 ticks</span></div><div><b>Lower — outside</b><span>LOWER · −0.20 barrier · 5 ticks</span></div></div>
         <div className='higher-lower-hedge__chart-panel'>
