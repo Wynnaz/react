@@ -137,3 +137,30 @@
     .gpt-ci__market-meta strong { font-size: 10px; }
     .gpt-ci__stat span { font-size: 8px; }
 }
+.rfx-workspace-switcher {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px clamp(12px, 2vw, 28px);
+    background: var(--general-section-1, #101820);
+    border-bottom: 1px solid rgba(145,163,178,.18);
+}
+.rfx-workspace-switcher button {
+    border: 1px solid rgba(145,163,178,.24);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-general, #e8f0f6);
+    padding: 9px 13px;
+    font-size: 11px;
+    font-weight: 800;
+    cursor: pointer;
+}
+.rfx-workspace-switcher button.is-active {
+    border-color: #20d69a;
+    background: rgba(32,214,154,.12);
+    color: #20d69a;
+}
+@media (max-width: 480px) {
+    .rfx-workspace-switcher { padding: 8px 10px; }
+    .rfx-workspace-switcher button { flex: 1; padding: 9px 7px; font-size: 10px; }
+}
