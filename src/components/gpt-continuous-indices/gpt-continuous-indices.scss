@@ -164,3 +164,8 @@
     .rfx-workspace-switcher { padding: 8px 10px; }
     .rfx-workspace-switcher button { flex: 1; padding: 9px 7px; font-size: 10px; }
 }
+
+.legend-ema50 { color: #53b9f5; }
+.legend-ema200 { color: #e58dff; }
+.gpt-ci__ema50 { fill: none; stroke: #53b9f5; stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+.gpt-ci__ema200 { fill: none; stroke: #e58dff; stroke-width: 1.4; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
