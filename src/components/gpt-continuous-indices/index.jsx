@@ -71,6 +71,8 @@ const calculateIndicators = quotes => {
         ema200: ema200[ema200.length - 1],
         ema9Series: ema9,
         ema21Series: ema21,
+        ema50Series: ema50,
+        ema200Series: ema200,
         rsi,
         macdHistogram,
         atr,
@@ -113,6 +115,7 @@ const GPTContinuousIndices = observer(() => {
     const [autoEnabled, setAutoEnabled] = useState(false);
     const [activeTab, setActiveTab] = useState('overview');
     const [showEma, setShowEma] = useState(true);
+    const [showLongEma, setShowLongEma] = useState(true);
     const [showBands, setShowBands] = useState(true);
     const [positions, setPositions] = useState([]);
     const [sessionProfit, setSessionProfit] = useState(0);
@@ -145,6 +148,12 @@ const GPTContinuousIndices = observer(() => {
         : '';
     const ema21Path = indicators && showEma
         ? buildPath(indicators.ema21Series.slice(-100), chartWidth, chartHeight, chartMin - chartPadding, chartMax + chartPadding)
+        : '';
+    const ema50Path = indicators && showLongEma
+        ? buildPath(indicators.ema50Series.slice(-100), chartWidth, chartHeight, chartMin - chartPadding, chartMax + chartPadding)
+        : '';
+    const ema200Path = indicators && showLongEma
+        ? buildPath(indicators.ema200Series.slice(-100), chartWidth, chartHeight, chartMin - chartPadding, chartMax + chartPadding)
         : '';
     const bandTopY = indicators && showBands
         ? chartHeight - ((indicators.upperBand - (chartMin - chartPadding)) / (chartMax - chartMin + chartPadding * 2 || 1)) * chartHeight
@@ -399,10 +408,11 @@ const GPTContinuousIndices = observer(() => {
                     <div className='gpt-ci__panel gpt-ci__chart-panel'>
                         <div className='gpt-ci__panel-heading'>
                             <div><h2>Live price chart</h2><p>{MARKETS.find(market => market.symbol === symbol)?.label || symbol} · tick stream</p></div>
-                            <div className='gpt-ci__legend'><span className='legend-price'>PRICE</span><span className='legend-ema9'>EMA 9</span><span className='legend-ema21'>EMA 21</span></div>
+                            <div className='gpt-ci__legend'><span className='legend-price'>PRICE</span><span className='legend-ema9'>EMA 9</span><span className='legend-ema21'>EMA 21</span><span className='legend-ema50'>EMA 50</span><span className='legend-ema200'>EMA 200</span></div>
                         </div>
                         <div className='gpt-ci__chart-options'>
-                            <label><input type='checkbox' checked={showEma} onChange={event => setShowEma(event.target.checked)} /> EMA overlays</label>
+                            <label><input type='checkbox' checked={showEma} onChange={event => setShowEma(event.target.checked)} /> EMA 9 / 21</label>
+                            <label><input type='checkbox' checked={showLongEma} onChange={event => setShowLongEma(event.target.checked)} /> EMA 50 / 200</label>
                             <label><input type='checkbox' checked={showBands} onChange={event => setShowBands(event.target.checked)} /> Bollinger bands</label>
                         </div>
                         <div className='gpt-ci__chart'>
@@ -413,7 +423,7 @@ const GPTContinuousIndices = observer(() => {
                                     {showBands && indicators && <g><line x1='0' x2='1000' y1={bandTopY * 1.2} y2={bandTopY * 1.2} className='gpt-ci__band' /><line x1='0' x2='1000' y1={bandBottomY * 1.2} y2={bandBottomY * 1.2} className='gpt-ci__band' /></g>}
                                     <path d={chartPath + ' L1000 250 L0 250 Z'} fill='url(#gptCiArea)' transform='translate(0 0)' />
                                     <path d={chartPath} className='gpt-ci__price-line' />
-                                    {showEma && <><path d={ema9Path} className='gpt-ci__ema9' /><path d={ema21Path} className='gpt-ci__ema21' /></>}
+                                    {showEma && <><path d={ema9Path} className='gpt-ci__ema9' /><path d={ema21Path} className='gpt-ci__ema21' /></>}{showLongEma && <><path d={ema50Path} className='gpt-ci__ema50' /><path d={ema200Path} className='gpt-ci__ema200' /></>}
                                 </svg>
                             ) : <div className='gpt-ci__chart-empty'>Waiting for live tick history…</div>}
                         </div>
@@ -428,7 +438,7 @@ const GPTContinuousIndices = observer(() => {
                                 <div><span>EMA 50 / 200</span><strong>{indicators ? indicators.ema50 > indicators.ema200 ? 'BULLISH' : 'BEARISH' : '—'}</strong></div>
                                 <div><span>RSI 14</span><strong>{indicators ? indicators.rsi.toFixed(1) : '—'}</strong></div>
                                 <div><span>MACD 12 / 26 / 9</span><strong>{indicators ? indicators.macdHistogram >= 0 ? 'BULLISH' : 'BEARISH' : '—'}</strong></div>
-                                <div><span>ATR (14)</span><strong>{indicators ? indicators.atr.toFixed(4) : '—'}</strong></div>
+                                <div><span>ATR proxy (14)</span><strong>{indicators ? indicators.atr.toFixed(4) : '—'}</strong></div>
                                 <div><span>Tick momentum</span><strong>{indicators ? (indicators.momentum >= 0 ? '+' : '') + indicators.momentum.toFixed(3) + '%' : '—'}</strong></div>
                             </div>
                         </div>
