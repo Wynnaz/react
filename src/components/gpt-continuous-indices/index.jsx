@@ -118,9 +118,14 @@ const GPTContinuousIndices = observer(() => {
     const [sessionProfit, setSessionProfit] = useState(0);
     const [tradeMessage, setTradeMessage] = useState('');
     const [busy, setBusy] = useState(false);
+    const [liveRiskAcknowledged, setLiveRiskAcknowledged] = useState(false);
     const autoBusy = useRef(false);
     const lastAutoEpoch = useRef(null);
     const settledContracts = useRef(new Set());
+
+    useEffect(() => {
+        setLiveRiskAcknowledged(false);
+    }, [client?.loginid]);
 
     const indicators = useMemo(() => calculateIndicators(ticks), [ticks]);
     const lastTick = ticks[ticks.length - 1];
@@ -162,7 +167,7 @@ const GPTContinuousIndices = observer(() => {
             if (!active || data?.msg_type !== 'tick' || data?.tick?.symbol !== symbol) return;
             const next = { epoch: Number(data.tick.epoch), quote: Number(data.tick.quote) };
             setTicks(current => {
-                const nextTicks = current.length ? current.slice(-179) : [];
+                const nextTicks = current.length ? current.slice(-299) : [];
                 if (nextTicks.length && nextTicks[nextTicks.length - 1].epoch === next.epoch) {
                     nextTicks[nextTicks.length - 1] = next;
                     return [...nextTicks];
@@ -173,7 +178,7 @@ const GPTContinuousIndices = observer(() => {
         });
         Promise.resolve(api.send({
             ticks_history: symbol,
-            count: 180,
+            count: 300,
             end: 'latest',
             style: 'ticks',
             subscribe: 1,
@@ -245,6 +250,11 @@ const GPTContinuousIndices = observer(() => {
             setTradeMessage('Trading is unavailable until you sign in through the existing ReactFXPro account.');
             return;
         }
+        if (!client?.is_virtual && !liveRiskAcknowledged) {
+            const confirmed = window.confirm('You are connected to a REAL Deriv account. This order can lose real money. Continue?');
+            if (!confirmed) return;
+            setLiveRiskAcknowledged(true);
+        }
         if (!api_base?.api) {
             setTradeMessage('Deriv connection is not ready.');
             return;
@@ -301,7 +311,7 @@ const GPTContinuousIndices = observer(() => {
             setBusy(false);
             autoBusy.current = false;
         }
-    }, [isLoggedIn, stake, durationSeconds, openPositions.length, maxOpenPositions, currency, symbol, busy]);
+    }, [isLoggedIn, client?.is_virtual, liveRiskAcknowledged, stake, durationSeconds, openPositions.length, maxOpenPositions, currency, symbol, busy]);
 
     useEffect(() => {
         if (!autoEnabled || !lastTick || !indicators || indicators.direction === 'WAIT') return;
@@ -312,6 +322,15 @@ const GPTContinuousIndices = observer(() => {
         lastAutoEpoch.current = lastTick.epoch;
         placeTrade(indicators.direction, 'auto');
     }, [autoEnabled, lastTick?.epoch, indicators?.direction, indicators?.strength, minimumSignal, openPositions.length, maxOpenPositions, isLoggedIn, busy, placeTrade]);
+
+    const toggleAuto = () => {
+        if (!autoEnabled && isLoggedIn && !client?.is_virtual && !liveRiskAcknowledged) {
+            const confirmed = window.confirm('Automated trading will place REAL money trades using this Deriv account. Losses are possible. Enable automation?');
+            if (!confirmed) return;
+            setLiveRiskAcknowledged(true);
+        }
+        setAutoEnabled(value => !value);
+    };
 
     const resetSession = () => {
         setSessionProfit(0);
@@ -472,7 +491,7 @@ const GPTContinuousIndices = observer(() => {
                         </div>
                         <div className='gpt-ci__auto-box'>
                             <div><strong>Automated signal trading</strong><small>Enters when the signal meets your strength filter and a new tick arrives.</small></div>
-                            <button className={'gpt-ci__toggle ' + (autoEnabled ? 'is-on' : '')} disabled={!isLoggedIn} onClick={() => setAutoEnabled(value => !value)}>{autoEnabled ? 'STOP AUTO' : 'START AUTO'}</button>
+                            <button className={'gpt-ci__toggle ' + (autoEnabled ? 'is-on' : '')} disabled={!isLoggedIn} onClick={toggleAuto}>{autoEnabled ? 'STOP AUTO' : 'START AUTO'}</button>
                         </div>
                         {!isLoggedIn && <p className='gpt-ci__notice'>Live charts and indicators work without signing in. To place trades, sign in once through the existing ReactFXPro account; this dashboard does not open a second login flow.</p>}
                         {tradeMessage && <p className='gpt-ci__trade-message'>{tradeMessage}</p>}
