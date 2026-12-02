@@ -484,7 +484,7 @@ const HigherLowerHedge = () => {
                 return false;
             }
 
-            setMessage('Payout check passed for ' + durationSeconds + 's. Higher wins: +' + higherWinsNet.toFixed(2) + '; Lower wins: +' + lowerWinsNet.toFixed(2) + ' ' + account.currency + '. Sending both buy requests…');
+            setMessage('Payout check passed for the fixed 5-tick expiry. Higher wins: +' + higherWinsNet.toFixed(2) + '; Lower wins: +' + lowerWinsNet.toFixed(2) + ' ' + account.currency + '. Sending both buy requests…');
             const purchases = await Promise.allSettled(quotes.map(async q => {
                 const proposalId = q.proposal.id;
                 const buyRequestId = 'hedge-buy-' + cycleId + '-' + q.leg.contract_type;
