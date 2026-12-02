@@ -159,6 +159,7 @@ const HigherLowerHedge = () => {
         const api = api_base.api;
         if (!api) return undefined;
         signalTicksRef.current = [];
+        setChartTicks([]);
         signalReadyRef.current = false;
         signalQualifiedRef.current = false;
         let tickSubscriptionId: string | number | undefined;
@@ -170,9 +171,9 @@ const HigherLowerHedge = () => {
             if (data.subscription?.id) tickSubscriptionId = data.subscription.id;
             const quote = Number(data.tick.quote);
             if (!Number.isFinite(quote)) return;
-            const ticks = [...signalTicksRef.current, quote].slice(-120);
+            const ticks = [...signalTicksRef.current, quote].slice(-31);
             signalTicksRef.current = ticks;
-            setChartTicks(ticks);
+            setChartTicks(current => [...current, quote].slice(-120));
             if (ticks.length < 27) {
                 signalReadyRef.current = false;
                 signalStrengthRef.current = 0;
@@ -325,6 +326,7 @@ const HigherLowerHedge = () => {
                 sell_price: contract.bid_price ?? contract.sell_price ?? item.sell_price,
                 is_valid_to_sell: contract.is_valid_to_sell ?? item.is_valid_to_sell,
                 entry_tick: contract.entry_tick ?? item.entry_tick,
+                barrier: contract.barrier ?? item.barrier,
                 exit_tick: contract.exit_tick ?? item.exit_tick,
                 date_expiry: contract.date_expiry ?? item.date_expiry,
                 is_sold: Boolean(isSettled || item.is_sold),
@@ -587,10 +589,13 @@ const HigherLowerHedge = () => {
                 const range = Math.max(max - min, 0.0000001);
                 const yFor = (value: number) => 230 - ((value - min) / range) * 200;
                 const points = values.map((value, index) => `${(index / (values.length - 1)) * 980 + 10},${yFor(value)}`).join(' ');
-                const entry = ledger.find(item => !item.is_sold && Number.isFinite(Number(item.entry_tick)));
+                const openRows = ledger.filter(item => !item.is_sold);
+                const entry = openRows.find(item => Number.isFinite(Number(item.entry_tick)));
+                const barriers = openRows.filter(item => Number.isFinite(Number(item.barrier)) && Number(item.barrier) >= min && Number(item.barrier) <= max);
                 return <svg className='higher-lower-hedge__chart' viewBox='0 0 1000 250' role='img' aria-label='Live price chart with open trade entry level'>
                     {[30, 80, 130, 180, 230].map(y => <line key={y} x1='0' x2='1000' y1={y} y2={y} className='chart-grid-line' />)}
                     {entry && Number(entry.entry_tick) >= min && Number(entry.entry_tick) <= max && <line x1='0' x2='1000' y1={yFor(Number(entry.entry_tick))} y2={yFor(Number(entry.entry_tick))} className='chart-entry-line' />}
+                    {barriers.map((item, index) => <line key={String(item.contract_id) + '-barrier-' + index} x1='0' x2='1000' y1={yFor(Number(item.barrier))} y2={yFor(Number(item.barrier))} className={item.contract_type === 'HIGHER' ? 'chart-higher-barrier' : 'chart-lower-barrier'} />)}
                     <polyline points={points} className='chart-price-line' />
                     <circle cx='990' cy={yFor(values[values.length - 1])} r='5' className='chart-last-point' />
                 </svg>;
