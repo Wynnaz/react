@@ -22,6 +22,7 @@ import BlocklyLoading from '../components/blockly-loading';
 import BotStopped from '../components/bot-stopped';
 import BotBuilder from '../pages/bot-builder';
 import Main from '../pages/main';
+import GPTContinuousIndices from '../components/gpt-continuous-indices';
 import './app.scss';
 import 'react-toastify/dist/ReactToastify.css';
 import '../components/bot-notification/bot-notification.scss';
@@ -36,6 +37,7 @@ const PreviewBranding =
 const AppContent = observer(() => {
     const [is_api_initialized, setIsApiInitialized] = React.useState(false);
     const [is_loading, setIsLoading] = React.useState(true);
+    const [workspace, setWorkspace] = React.useState('bot');
 
     const store = useStore();
     const { app, transactions, common, client } = store;
@@ -195,9 +197,12 @@ const AppContent = observer(() => {
                     <ThemeProvider theme={is_dark_mode_on ? 'dark' : 'light'}>
                         <BlocklyLoading />
                         <div className='bot-dashboard bot' data-testid='dt_bot_dashboard'>
+                            <div className='rfx-workspace-switcher' role='tablist' aria-label='Trading workspaces'>
+                                <button type='button' role='tab' aria-selected={workspace === 'bot'} className={workspace === 'bot' ? 'is-active' : ''} onClick={() => setWorkspace('bot')}>ReactFXPro Bot</button>
+                                <button type='button' role='tab' aria-selected={workspace === 'continuous'} className={workspace === 'continuous' ? 'is-active' : ''} onClick={() => setWorkspace('continuous')}>GPT Continuous Indices</button>
+                            </div>
                             <Audio />
-                            <Main />
-                            <BotBuilder />
+                            {workspace === 'continuous' ? <GPTContinuousIndices /> : <><Main /><BotBuilder /></>}
                             <BotStopped />
                             <TransactionDetailsModal />
                             <ToastContainer limit={3} draggable={false} />
