@@ -93,9 +93,11 @@ export default function RdiDiffers() {
     }, [minRate, baseStake, recoveryMultiplier, maxStake, maxLosses, durationTicks, nextStake, lossStreak, rotationIndex]);
     useEffect(() => { signalsRef.current = signals; }, [signals]);
 
-    // Remember this route before the shared Deriv login redirects away from the app.
+    // Persist the full RDI URL before shared Deriv OAuth. localStorage also
+    // survives a login flow that returns through a different same-origin tab.
     useEffect(() => {
-        sessionStorage.setItem('deriv_oauth_return_to', window.location.pathname);
+        const returnTo = window.location.pathname + window.location.search + window.location.hash;
+        localStorage.setItem('deriv_oauth_return_to', returnTo);
     }, []);
 
     const accountRefresh = useCallback(() => {
