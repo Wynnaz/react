@@ -110,6 +110,15 @@ function App() {
                 console.error('OAuth callback error:', error);
             } finally {
                 cleanupUrl(window.location.origin);
+                // Restore the route that initiated Deriv OAuth after the callback
+                // has been processed at the app root.
+                const returnTo = sessionStorage.getItem('deriv_oauth_return_to');
+                if (returnTo && returnTo.startsWith('/') && !returnTo.startsWith('//')) {
+                    sessionStorage.removeItem('deriv_oauth_return_to');
+                    if (window.location.pathname !== returnTo) {
+                        window.location.replace(returnTo);
+                    }
+                }
             }
         };
 
