@@ -78,6 +78,8 @@ export default function RdiDiffers() {
     const reqIdRef = useRef(1000);
     const pendingRef = useRef<Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>>(new Map());
     const tradeLock = useRef(false);
+    const activeTradeRef = useRef<Trade | null>(null);
+    const settledContractsRef = useRef<Set<number>>(new Set());
     const autoRef = useRef(false);
     const settingsRef = useRef({ minRate, baseStake, recoveryMultiplier, maxStake, maxLosses, durationTicks, nextStake, lossStreak, rotationIndex });
     const signalsRef = useRef<Record<string, Signal>>({});
@@ -236,40 +238,43 @@ export default function RdiDiffers() {
             }
             if (data?.msg_type === 'proposal_open_contract' && data.proposal_open_contract) {
                 const contract = data.proposal_open_contract;
-                setActiveTrade(current => {
-                    if (!current || Number(current.contractId) !== Number(contract.contract_id)) return current;
-                    const profit = Number(contract.profit || 0);
-                    if (contract.is_sold || contract.is_expired || contract.status === 'won' || contract.status === 'lost') {
-                        const won = profit > 0 || contract.status === 'won';
-                        const settled = { ...current, status: won ? 'WON' : 'LOST', profit };
-                        setWins(value => value + (won ? 1 : 0));
-                        setLosses(value => value + (won ? 0 : 1));
-                        setNetProfit(value => value + profit);
-                        setHistory(items => [{
-                            time: new Date().toLocaleTimeString(), market: current.label, digit: current.digit,
-                            stake: current.stake, result: won ? 'WIN' : 'LOSS', profit,
-                        }, ...items].slice(0, 100));
-                        if (won) {
-                            setLossStreak(0);
-                            setNextStake(Number(settingsRef.current.baseStake) || 0.35);
-                            setTradeStatus(`WIN · ${profit >= 0 ? '+' : ''}${fmt(profit)} ${account.currency}`);
-                        } else {
-                            const nextLosses = settingsRef.current.lossStreak + 1;
-                            const base = Number(settingsRef.current.baseStake) || 0.35;
-                            const mult = Math.max(1, Number(settingsRef.current.recoveryMultiplier) || 2);
-                            const cap = Math.max(base, Number(settingsRef.current.maxStake) || 5);
-                            const recovery = clamp(current.stake * mult, base, cap);
-                            setLossStreak(nextLosses);
-                            setNextStake(nextLosses >= Math.max(1, Number(settingsRef.current.maxLosses) || 3) ? base : recovery);
-                            setTradeStatus(nextLosses >= Math.max(1, Number(settingsRef.current.maxLosses) || 3) ? 'LOSS LIMIT · RESET STAKE' : `LOSS · RECOVERY ${fmt(recovery)}`);
-                        }
-                        if (data.subscription?.id && api?.send) api.send({ forget: data.subscription.id });
-                        tradeLock.current = false;
-                        setRotationIndex(index => (index + 1) % MARKETS.length);
-                        return null;
+                const current = activeTradeRef.current;
+                if (!current || Number(current.contractId) !== Number(contract.contract_id)) return;
+                const profit = Number(contract.profit || 0);
+                if (contract.is_sold || contract.is_expired || contract.status === 'won' || contract.status === 'lost') {
+                    const contractId = Number(contract.contract_id);
+                    if (settledContractsRef.current.has(contractId)) return;
+                    settledContractsRef.current.add(contractId);
+                    const won = profit > 0 || contract.status === 'won';
+                    setWins(value => value + (won ? 1 : 0));
+                    setLosses(value => value + (won ? 0 : 1));
+                    setNetProfit(value => value + profit);
+                    setHistory(items => [{
+                        time: new Date().toLocaleTimeString(), market: current.label, digit: current.digit,
+                        stake: current.stake, result: won ? 'WIN' : 'LOSS', profit,
+                    }, ...items].slice(0, 100));
+                    if (won) {
+                        setLossStreak(0);
+                        setNextStake(Number(settingsRef.current.baseStake) || 0.35);
+                        setTradeStatus(`WIN · ${profit >= 0 ? '+' : ''}${fmt(profit)} ${account.currency}`);
+                    } else {
+                        const nextLosses = settingsRef.current.lossStreak + 1;
+                        const base = Number(settingsRef.current.baseStake) || 0.35;
+                        const mult = Math.max(1, Number(settingsRef.current.recoveryMultiplier) || 2);
+                        const cap = Math.max(base, Number(settingsRef.current.maxStake) || 5);
+                        const recovery = clamp(current.stake * mult, base, cap);
+                        setLossStreak(nextLosses);
+                        setNextStake(nextLosses >= Math.max(1, Number(settingsRef.current.maxLosses) || 3) ? base : recovery);
+                        setTradeStatus(nextLosses >= Math.max(1, Number(settingsRef.current.maxLosses) || 3) ? 'LOSS LIMIT · RESET STAKE' : `LOSS · RECOVERY ${fmt(recovery)}`);
                     }
-                    return { ...current, status: 'OPEN', profit };
-                });
+                    if (data.subscription?.id && api?.send) api.send({ forget: data.subscription.id });
+                    activeTradeRef.current = null;
+                    setActiveTrade(null);
+                    tradeLock.current = false;
+                    setRotationIndex(index => (index + 1) % MARKETS.length);
+                } else {
+                    setActiveTrade({ ...current, status: 'OPEN', profit });
+                }
             }
         });
         return () => subscription?.unsubscribe?.();
@@ -302,23 +307,17 @@ export default function RdiDiffers() {
             const buyResponse = await request({ buy: String(proposal.id), price: Number(proposal.ask_price) + 0.01 });
             const contractId = Number(buyResponse.buy?.contract_id);
             if (!contractId) throw new Error('Purchase response did not contain a contract ID.');
-            setActiveTrade({
+            const openedTrade: Trade = {
                 symbol: market.symbol, label: market.label, digit: signal.digit, stake,
                 contractId, buyPrice: Number(buyResponse.buy?.buy_price || proposal.ask_price),
                 status: 'OPEN · WAITING SETTLEMENT', startedAt: Date.now(),
-            });
+            };
+            activeTradeRef.current = openedTrade;
+            setActiveTrade(openedTrade);
             setTradeStatus(`LIVE CONTRACT · #${contractId}`);
             // Attach the settlement stream after the purchase has been confirmed.
             const open = await request({ proposal_open_contract: 1, contract_id: contractId, subscribe: 1 });
-            if (open.proposal_open_contract) {
-                const contract = open.proposal_open_contract;
-                if (contract.is_sold || contract.is_expired || contract.status === 'won' || contract.status === 'lost') {
-                    // The subscription listener handles subsequent messages; a fast settlement is handled here.
-                    const profit = Number(contract.profit || 0);
-                    const won = profit > 0 || contract.status === 'won';
-                    setActiveTrade(current => current?.contractId === contractId ? { ...current, status: won ? 'WON' : 'LOST', profit } : current);
-                }
-            }
+            // The onMessage settlement handler also receives the initial subscribed contract snapshot.
         } catch (error: any) {
             tradeLock.current = false;
             setTradeStatus(`TRADE BLOCKED · ${error?.message || 'Unknown error'}`);
