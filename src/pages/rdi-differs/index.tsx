@@ -93,6 +93,11 @@ export default function RdiDiffers() {
     }, [minRate, baseStake, recoveryMultiplier, maxStake, maxLosses, durationTicks, nextStake, lossStreak, rotationIndex]);
     useEffect(() => { signalsRef.current = signals; }, [signals]);
 
+    // Remember this route before the shared Deriv login redirects away from the app.
+    useEffect(() => {
+        sessionStorage.setItem('deriv_oauth_return_to', window.location.pathname);
+    }, []);
+
     const accountRefresh = useCallback(() => {
         const info = api_base?.account_info || {};
         const loginid = String(info.loginid || api_base?.account_id || '');
