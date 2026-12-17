@@ -293,3 +293,32 @@
     from { transform: rotate(0deg); }
     to   { transform: rotate(360deg); }
 }
+
+
+/* Native entry point for the integrated RDI trading screen. */
+.rdi-nav-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-inline-start: 1.2rem;
+    padding: 0.8rem 1.2rem;
+    border: 1px solid var(--button-primary-default, #ff444f);
+    border-radius: 1.6rem;
+    color: var(--text-prominent);
+    font-size: 1.3rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.rdi-nav-link:hover {
+    background: var(--general-section-1);
+}
+
+@media (max-width: 767px) {
+    .rdi-nav-link {
+        margin-inline-start: 0.6rem;
+        padding: 0.6rem 0.9rem;
+        font-size: 1.15rem;
+    }
+}

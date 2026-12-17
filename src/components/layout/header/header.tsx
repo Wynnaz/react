@@ -240,6 +240,7 @@ const AppHeader = observer(() => {
                 <Wrapper variant='left'>
                     <MobileMenu onLogout={handleLogout} />
                     <AppLogo />
+                    <a href='/rdi' className='rdi-nav-link' aria-label='Open RDI Auto Differ'>RDI Differs</a>
                     {isDesktop ? <MenuItems /> : renderAccountSection('left')}
                 </Wrapper>
                 <Wrapper variant='right'>
