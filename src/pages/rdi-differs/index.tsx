@@ -135,6 +135,7 @@ export default function RdiDiffers() {
         setMarketData(previous => ({ ...previous, [symbol]: historiesRef.current[symbol] }));
         const result = analyze(symbol, historiesRef.current[symbol]);
         if (result) setSignals(previous => ({ ...previous, [symbol]: result }));
+        else setSignals(previous => { const next = { ...previous }; delete next[symbol]; return next; });
     }, [analyze, historySize]);
 
     useEffect(() => {
@@ -262,7 +263,7 @@ export default function RdiDiffers() {
                             setNextStake(nextLosses >= Math.max(1, Number(settingsRef.current.maxLosses) || 3) ? base : recovery);
                             setTradeStatus(nextLosses >= Math.max(1, Number(settingsRef.current.maxLosses) || 3) ? 'LOSS LIMIT · RESET STAKE' : `LOSS · RECOVERY ${fmt(recovery)}`);
                         }
-                        if (contract.subscription?.id && api?.send) api.send({ forget: contract.subscription.id });
+                        if (data.subscription?.id && api?.send) api.send({ forget: data.subscription.id });
                         tradeLock.current = false;
                         setRotationIndex(index => (index + 1) % MARKETS.length);
                         return null;
@@ -272,7 +273,7 @@ export default function RdiDiffers() {
             }
         });
         return () => subscription?.unsubscribe?.();
-    }, [account.currency]);
+    }, [account.currency, account.loginid]);
 
     const placeOne = useCallback(async (market: Market, signal: Signal) => {
         if (tradeLock.current || !autoRef.current) return;
