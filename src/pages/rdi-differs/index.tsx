@@ -316,7 +316,7 @@ export default function RdiDiffers() {
             setActiveTrade(openedTrade);
             setTradeStatus(`LIVE CONTRACT · #${contractId}`);
             // Attach the settlement stream after the purchase has been confirmed.
-            const open = await request({ proposal_open_contract: 1, contract_id: contractId, subscribe: 1 });
+            await request({ proposal_open_contract: 1, contract_id: contractId, subscribe: 1 });
             // The onMessage settlement handler also receives the initial subscribed contract snapshot.
         } catch (error: any) {
             tradeLock.current = false;
