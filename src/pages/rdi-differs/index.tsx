@@ -1,144 +1,466 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api_base } from '@/external/bot-skeleton';
 
 const MARKETS = [
-    ['1HZ10V', 'Volatility 10 (1s)'], ['1HZ25V', 'Volatility 25 (1s)'],
-    ['1HZ50V', 'Volatility 50 (1s)'], ['1HZ75V', 'Volatility 75 (1s)'],
-    ['1HZ100V', 'Volatility 100 (1s)'], ['R_10', 'Volatility 10'],
-    ['R_25', 'Volatility 25'], ['R_50', 'Volatility 50'],
-    ['R_75', 'Volatility 75'], ['R_100', 'Volatility 100'],
-];
-const APP_ID = process.env.NEXT_PUBLIC_DERIV_APP_ID || '1089';
+    { symbol: '1HZ10V', label: 'Volatility 10 (1s)', speed: '1s' },
+    { symbol: '1HZ25V', label: 'Volatility 25 (1s)', speed: '1s' },
+    { symbol: '1HZ50V', label: 'Volatility 50 (1s)', speed: '1s' },
+    { symbol: '1HZ75V', label: 'Volatility 75 (1s)', speed: '1s' },
+    { symbol: '1HZ100V', label: 'Volatility 100 (1s)', speed: '1s' },
+    { symbol: 'R_10', label: 'Volatility 10', speed: 'tick stream' },
+    { symbol: 'R_25', label: 'Volatility 25', speed: 'tick stream' },
+    { symbol: 'R_50', label: 'Volatility 50', speed: 'tick stream' },
+    { symbol: 'R_75', label: 'Volatility 75', speed: 'tick stream' },
+    { symbol: 'R_100', label: 'Volatility 100', speed: 'tick stream' },
+] as const;
 
+type Market = typeof MARKETS[number];
 type Tick = { digit: number; quote: string; epoch: number };
-const digitOf = (quote: number, pipSize = 2) => {
-    const fixed = quote.toFixed(Math.max(0, Math.min(8, pipSize)));
-    return Number(fixed.replace('.', '').slice(-1));
+type Signal = {
+    symbol: string; digit: number; rate: number; fullRate: number;
+    trainCount: number; testCount: number; qualifies: boolean; updatedAt: number;
+};
+type Trade = {
+    symbol: string; label: string; digit: number; stake: number;
+    contractId?: number; buyPrice?: number; status: string; profit?: number;
+    startedAt: number; subscriptionId?: string;
 };
 
+const APP_ID = process.env.NEXT_PUBLIC_DERIV_APP_ID || '1089';
+const HISTORY_LIMIT = 5000;
+const MIN_TEST_TICKS = 500;
+const MIN_TRAIN_TICKS = 1000;
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+const digitOf = (quote: string | number, pipSize: number) => {
+    const value = Number(quote);
+    if (!Number.isFinite(value)) return 0;
+    const fixed = value.toFixed(clamp(pipSize, 0, 8));
+    return Number(fixed.replace('.', '').slice(-1));
+};
+const wilsonLower = (successes: number, total: number) => {
+    if (!total) return 0;
+    const z = 1.96;
+    const p = successes / total;
+    const den = 1 + (z * z) / total;
+    return (p + (z * z) / (2 * total) - z * Math.sqrt((p * (1 - p) + (z * z) / (4 * total)) / total)) / den;
+};
+const fmt = (n: number, places = 2) => Number.isFinite(n) ? n.toFixed(places) : '—';
+
 export default function RdiDiffers() {
-    const [symbol, setSymbol] = useState('1HZ100V');
-    const [ticks, setTicks] = useState<Tick[]>([]);
-    const [status, setStatus] = useState('CONNECTING');
-    const [spinning, setSpinning] = useState(false);
-    const [barrier, setBarrier] = useState<number | null>(null);
-    const [windowSize, setWindowSize] = useState(500);
-    const [stake, setStake] = useState('0.35');
-    const [socketVersion, setSocketVersion] = useState(0);
-    const ws = useRef<WebSocket | null>(null);
-    const wheelTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [scannerStatus, setScannerStatus] = useState('CONNECTING');
+    const [marketData, setMarketData] = useState<Record<string, Tick[]>>({});
+    const [signals, setSignals] = useState<Record<string, Signal>>({});
+    const [pipSizes, setPipSizes] = useState<Record<string, number>>({});
+    const [historySize, setHistorySize] = useState(HISTORY_LIMIT);
+    const [minRate, setMinRate] = useState(91);
+    const [baseStake, setBaseStake] = useState('0.35');
+    const [recoveryMultiplier, setRecoveryMultiplier] = useState('2');
+    const [maxStake, setMaxStake] = useState('5');
+    const [maxLosses, setMaxLosses] = useState('3');
+    const [durationTicks, setDurationTicks] = useState('1');
+    const [scanOn, setScanOn] = useState(true);
+    const [autoOn, setAutoOn] = useState(false);
+    const [liveAcknowledged, setLiveAcknowledged] = useState(false);
+    const [account, setAccount] = useState({ loginid: '', currency: 'USD', balance: 0, type: 'NOT CONNECTED' });
+    const [activeTrade, setActiveTrade] = useState<Trade | null>(null);
+    const [tradeStatus, setTradeStatus] = useState('AUTO TRADE OFF');
+    const [nextStake, setNextStake] = useState(0.35);
+    const [lossStreak, setLossStreak] = useState(0);
+    const [wins, setWins] = useState(0);
+    const [losses, setLosses] = useState(0);
+    const [netProfit, setNetProfit] = useState(0);
+    const [history, setHistory] = useState<Array<{ time: string; market: string; digit: number; stake: number; result: string; profit: number }>>([]);
+    const [rotationIndex, setRotationIndex] = useState(0);
+
+    const scanner = useRef<WebSocket | null>(null);
+    const historiesRef = useRef<Record<string, Tick[]>>({});
+    const pipRef = useRef<Record<string, number>>({});
+    const reqIdRef = useRef(1000);
+    const pendingRef = useRef<Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>>(new Map());
+    const tradeLock = useRef(false);
+    const activeTradeRef = useRef<Trade | null>(null);
+    const settledContractsRef = useRef<Set<number>>(new Set());
+    const autoRef = useRef(false);
+    const settingsRef = useRef({ minRate, baseStake, recoveryMultiplier, maxStake, maxLosses, durationTicks, nextStake, lossStreak, rotationIndex });
+    const signalsRef = useRef<Record<string, Signal>>({});
+    const disposedRef = useRef(false);
 
     useEffect(() => {
+        autoRef.current = autoOn;
+    }, [autoOn]);
+    useEffect(() => {
+        settingsRef.current = { minRate, baseStake, recoveryMultiplier, maxStake, maxLosses, durationTicks, nextStake, lossStreak, rotationIndex };
+    }, [minRate, baseStake, recoveryMultiplier, maxStake, maxLosses, durationTicks, nextStake, lossStreak, rotationIndex]);
+    useEffect(() => { signalsRef.current = signals; }, [signals]);
+
+    const accountRefresh = useCallback(() => {
+        const info = api_base?.account_info || {};
+        const loginid = String(info.loginid || api_base?.account_id || '');
+        const type = loginid.startsWith('CR') || localStorage.getItem('account_type') === 'real' ? 'REAL' :
+            loginid.startsWith('VRTC') || loginid.startsWith('VRT') || localStorage.getItem('account_type') === 'demo' ? 'DEMO' : 'NOT CONNECTED';
+        setAccount({ loginid, currency: String(info.currency || 'USD'), balance: Number(info.balance || 0), type });
+    }, []);
+
+    useEffect(() => {
+        accountRefresh();
+        const timer = window.setInterval(accountRefresh, 1500);
+        return () => window.clearInterval(timer);
+    }, [accountRefresh]);
+
+    const analyze = useCallback((symbol: string, ticks: Tick[]) => {
+        const usable = ticks.slice(-historySize);
+        if (usable.length < MIN_TRAIN_TICKS + MIN_TEST_TICKS) return null;
+        const split = Math.floor(usable.length * 0.8);
+        const train = usable.slice(0, split);
+        const test = usable.slice(split);
+        if (train.length < MIN_TRAIN_TICKS || test.length < MIN_TEST_TICKS) return null;
+
+        const counts = Array(10).fill(0);
+        train.forEach(t => counts[t.digit]++);
+        const ranked = counts.map((count, digit) => ({ digit, count })).sort((a, b) => a.count - b.count || a.digit - b.digit);
+
+        // Evaluate the least frequent training digit only on later, unseen ticks.
+        const digit = ranked[0].digit;
+        const misses = test.filter(t => t.digit !== digit).length;
+        const rate = misses / test.length;
+        const fullRate = usable.filter(t => t.digit !== digit).length / usable.length;
+        const lower = wilsonLower(misses, test.length);
+        return {
+            symbol, digit, rate, fullRate, trainCount: train.length, testCount: test.length,
+            qualifies: rate * 100 >= minRate && lower > 0.90,
+            updatedAt: Date.now(),
+        } as Signal;
+    }, [historySize, minRate]);
+
+    const updateOneMarket = useCallback((symbol: string, ticks: Tick[]) => {
+        historiesRef.current[symbol] = ticks.slice(-historySize);
+        setMarketData(previous => ({ ...previous, [symbol]: historiesRef.current[symbol] }));
+        const result = analyze(symbol, historiesRef.current[symbol]);
+        if (result) setSignals(previous => ({ ...previous, [symbol]: result }));
+        else setSignals(previous => { const next = { ...previous }; delete next[symbol]; return next; });
+    }, [analyze, historySize]);
+
+    useEffect(() => {
+        if (!scanOn) {
+            scanner.current?.close();
+            scanner.current = null;
+            setScannerStatus('SCANNER PAUSED');
+            return;
+        }
+        disposedRef.current = false;
         const socket = new WebSocket(`wss://ws.derivws.com/websockets/v3?app_id=${APP_ID}`);
-        ws.current = socket;
-        setStatus('CONNECTING');
+        scanner.current = socket;
+        setScannerStatus('CONNECTING');
         socket.onopen = () => {
-            setStatus('LIVE TICKS');
-            socket.send(JSON.stringify({ ticks: symbol, subscribe: 1 }));
+            setScannerStatus('LOADING MARKET HISTORY');
+            socket.send(JSON.stringify({ active_symbols: 'brief', product_type: 'basic', req_id: 1 }));
         };
         socket.onmessage = event => {
-            const data = JSON.parse(event.data);
-            if (data.error) { setStatus(data.error.message || 'API ERROR'); return; }
+            let data: any;
+            try { data = JSON.parse(event.data); } catch { return; }
+            if (data.error) {
+                setScannerStatus(`API ERROR: ${data.error.message || 'unknown'}`);
+                return;
+            }
+            if (data.msg_type === 'active_symbols') {
+                const sizes: Record<string, number> = {};
+                (data.active_symbols || []).forEach((item: any) => {
+                    if (MARKETS.some(m => m.symbol === item.symbol)) sizes[item.symbol] = Number(item.pip || 2);
+                });
+                pipRef.current = sizes;
+                setPipSizes(sizes);
+                MARKETS.forEach((market, index) => {
+                    const pip = sizes[market.symbol] ?? 2;
+                    socket.send(JSON.stringify({
+                        ticks_history: market.symbol, end: 'latest', count: historySize,
+                        style: 'ticks', subscribe: 1, req_id: 100 + index, adjust_start_time: 1,
+                    }));
+                });
+                return;
+            }
+            if (data.msg_type === 'history' && data.echo_req?.ticks_history) {
+                const symbol = String(data.echo_req.ticks_history);
+                const prices: string[] = data.history?.prices || [];
+                const times: number[] = data.history?.times || [];
+                const pip = pipRef.current[symbol] ?? 2;
+                const ticks = prices.map((quote, i) => ({ quote: String(quote), digit: digitOf(quote, pip), epoch: Number(times[i] || 0) }));
+                updateOneMarket(symbol, ticks);
+                setScannerStatus('LIVE · 10 MARKETS');
+                return;
+            }
             if (data.msg_type === 'tick' && data.tick) {
-                const quote = Number(data.tick.quote);
-                const pip = Number(data.tick.pip_size ?? 2);
-                setTicks(previous => [{ digit: digitOf(quote, pip), quote: String(data.tick.quote), epoch: data.tick.epoch }, ...previous].slice(0, 2000));
+                const symbol = String(data.tick.symbol);
+                const pip = Number(data.tick.pip_size ?? pipRef.current[symbol] ?? 2);
+                const tick: Tick = { quote: String(data.tick.quote), digit: digitOf(data.tick.quote, pip), epoch: Number(data.tick.epoch || 0) };
+                const next = [...(historiesRef.current[symbol] || []), tick].slice(-historySize);
+                updateOneMarket(symbol, next);
             }
         };
-        socket.onerror = () => setStatus('CONNECTION ERROR');
-        socket.onclose = () => setStatus('DISCONNECTED');
+        socket.onerror = () => setScannerStatus('SCANNER CONNECTION ERROR');
+        socket.onclose = () => { if (!disposedRef.current) setScannerStatus('SCANNER DISCONNECTED'); };
         return () => {
-            if (wheelTimer.current) clearTimeout(wheelTimer.current);
+            disposedRef.current = true;
             socket.close();
+            if (scanner.current === socket) scanner.current = null;
         };
-    }, [symbol, socketVersion]);
+    }, [scanOn, historySize, updateOneMarket]);
 
-    const sample = ticks.slice(0, windowSize);
-    const counts = useMemo(() => Array.from({ length: 10 }, (_, digit) => sample.filter(t => t.digit === digit).length), [sample]);
-    const rates = counts.map(count => sample.length ? count / sample.length : 0);
-    const ranked = counts.map((count, digit) => ({ digit, count, rate: sample.length ? count / sample.length : 0 })).sort((a,b) => a.rate - b.rate);
-    const candidate = ranked[0]?.digit ?? 0;
-    const selected = barrier ?? candidate;
-    const differsRate = sample.length ? 1 - rates[selected] : 0;
-    const ready = sample.length >= Math.min(100, windowSize);
+    const request = useCallback((payload: Record<string, any>, timeoutMs = 12000) => {
+        const api = api_base?.api;
+        if (!api || api.connection?.readyState !== 1) return Promise.reject(new Error('Deriv trading connection is not open. Log in to Deriv first.'));
+        const req_id = ++reqIdRef.current;
+        return new Promise<any>((resolve, reject) => {
+            const timer = window.setTimeout(() => {
+                pendingRef.current.delete(req_id);
+                reject(new Error('Deriv request timed out. No repeat purchase was sent.'));
+            }, timeoutMs);
+            pendingRef.current.set(req_id, {
+                resolve: value => { window.clearTimeout(timer); pendingRef.current.delete(req_id); resolve(value); },
+                reject: error => { window.clearTimeout(timer); pendingRef.current.delete(req_id); reject(error); },
+            });
+            try { api.send({ ...payload, req_id }); }
+            catch (error: any) {
+                window.clearTimeout(timer);
+                pendingRef.current.delete(req_id);
+                reject(new Error(error?.message || 'Unable to send Deriv request.'));
+            }
+        });
+    }, []);
 
-    const spin = () => {
-        if (!ready || spinning) return;
-        const chosen = candidate;
-        setBarrier(chosen);
-        setSpinning(true);
-        if (wheelTimer.current) clearTimeout(wheelTimer.current);
-        wheelTimer.current = setTimeout(() => setSpinning(false), 2600);
-    };
+    useEffect(() => {
+        const api = api_base?.api;
+        if (!api?.onMessage) return;
+        const subscription = api.onMessage().subscribe(({ data }: any) => {
+            if (data?.req_id && pendingRef.current.has(Number(data.req_id))) {
+                const pending = pendingRef.current.get(Number(data.req_id))!;
+                if (data.error) pending.reject(new Error(data.error.message || 'Deriv API error'));
+                else pending.resolve(data);
+            }
+            if (data?.msg_type === 'proposal_open_contract' && data.proposal_open_contract) {
+                const contract = data.proposal_open_contract;
+                const current = activeTradeRef.current;
+                if (!current || Number(current.contractId) !== Number(contract.contract_id)) return;
+                const profit = Number(contract.profit || 0);
+                if (contract.is_sold || contract.is_expired || contract.status === 'won' || contract.status === 'lost') {
+                    const contractId = Number(contract.contract_id);
+                    if (settledContractsRef.current.has(contractId)) return;
+                    settledContractsRef.current.add(contractId);
+                    const won = profit > 0 || contract.status === 'won';
+                    setWins(value => value + (won ? 1 : 0));
+                    setLosses(value => value + (won ? 0 : 1));
+                    setNetProfit(value => value + profit);
+                    setHistory(items => [{
+                        time: new Date().toLocaleTimeString(), market: current.label, digit: current.digit,
+                        stake: current.stake, result: won ? 'WIN' : 'LOSS', profit,
+                    }, ...items].slice(0, 100));
+                    if (won) {
+                        setLossStreak(0);
+                        setNextStake(Number(settingsRef.current.baseStake) || 0.35);
+                        setTradeStatus(`WIN · ${profit >= 0 ? '+' : ''}${fmt(profit)} ${account.currency}`);
+                    } else {
+                        const nextLosses = settingsRef.current.lossStreak + 1;
+                        const base = Number(settingsRef.current.baseStake) || 0.35;
+                        const mult = Math.max(1, Number(settingsRef.current.recoveryMultiplier) || 2);
+                        const cap = Math.max(base, Number(settingsRef.current.maxStake) || 5);
+                        const recovery = clamp(current.stake * mult, base, cap);
+                        setLossStreak(nextLosses);
+                        setNextStake(nextLosses >= Math.max(1, Number(settingsRef.current.maxLosses) || 3) ? base : recovery);
+                        setTradeStatus(nextLosses >= Math.max(1, Number(settingsRef.current.maxLosses) || 3) ? 'LOSS LIMIT · RESET STAKE' : `LOSS · RECOVERY ${fmt(recovery)}`);
+                    }
+                    if (data.subscription?.id && api?.send) api.send({ forget: data.subscription.id });
+                    activeTradeRef.current = null;
+                    setActiveTrade(null);
+                    tradeLock.current = false;
+                    setRotationIndex(index => (index + 1) % MARKETS.length);
+                } else {
+                    setActiveTrade({ ...current, status: 'OPEN', profit });
+                }
+            }
+        });
+        return () => subscription?.unsubscribe?.();
+    }, [account.currency, account.loginid]);
 
-    const sendSubscribe = () => {
-        if (ws.current?.readyState === WebSocket.OPEN) {
-            ws.current.send(JSON.stringify({ forget_all: 'ticks' }));
-            ws.current.send(JSON.stringify({ ticks: symbol, subscribe: 1 }));
+    const placeOne = useCallback(async (market: Market, signal: Signal) => {
+        if (tradeLock.current || !autoRef.current) return;
+        tradeLock.current = true;
+        const s = settingsRef.current;
+        const base = Math.max(0.35, Number(s.baseStake) || 0.35);
+        const stake = clamp(Number(s.nextStake) || base, base, Math.max(base, Number(s.maxStake) || 5));
+        setTradeStatus(`REQUESTING PRICE · ${market.symbol}`);
+        try {
+            accountRefresh();
+            const loginid = String(api_base?.account_info?.loginid || api_base?.account_id || '');
+            const accountType = loginid.startsWith('CR') || localStorage.getItem('account_type') === 'real' ? 'REAL' :
+                loginid.startsWith('VRTC') || loginid.startsWith('VRT') || localStorage.getItem('account_type') === 'demo' ? 'DEMO' : 'NOT CONNECTED';
+            if (accountType === 'NOT CONNECTED') throw new Error('Log in to Deriv before enabling automatic trading.');
+            if (accountType === 'REAL' && !liveAcknowledged) throw new Error('Real-account trading is locked until you explicitly confirm live trading.');
+            const duration = clamp(Number(s.durationTicks) || 1, 1, 10);
+            const proposalResponse = await request({
+                proposal: 1, amount: stake, basis: 'stake', contract_type: 'DIGITDIFF',
+                currency: String(api_base?.account_info?.currency || 'USD'),
+                duration, duration_unit: 't', barrier: String(signal.digit),
+                underlying_symbol: market.symbol,
+            });
+            const proposal = proposalResponse.proposal;
+            if (!proposal?.id || !Number(proposal.ask_price)) throw new Error('Deriv did not return a valid DIGITDIFF proposal.');
+            setTradeStatus(`BUYING · ${market.symbol}`);
+            const buyResponse = await request({ buy: String(proposal.id), price: Number(proposal.ask_price) + 0.01 });
+            const contractId = Number(buyResponse.buy?.contract_id);
+            if (!contractId) throw new Error('Purchase response did not contain a contract ID.');
+            const openedTrade: Trade = {
+                symbol: market.symbol, label: market.label, digit: signal.digit, stake,
+                contractId, buyPrice: Number(buyResponse.buy?.buy_price || proposal.ask_price),
+                status: 'OPEN · WAITING SETTLEMENT', startedAt: Date.now(),
+            };
+            activeTradeRef.current = openedTrade;
+            setActiveTrade(openedTrade);
+            setTradeStatus(`LIVE CONTRACT · #${contractId}`);
+            // Attach the settlement stream after the purchase has been confirmed.
+            await request({ proposal_open_contract: 1, contract_id: contractId, subscribe: 1 });
+            // The onMessage settlement handler also receives the initial subscribed contract snapshot.
+        } catch (error: any) {
+            tradeLock.current = false;
+            setTradeStatus(`TRADE BLOCKED · ${error?.message || 'Unknown error'}`);
+            // Never retry a timed-out buy automatically: check the Deriv statement first.
+            if (String(error?.message || '').includes('timed out')) setAutoOn(false);
         }
+    }, [accountRefresh, liveAcknowledged, request]);
+
+    useEffect(() => {
+        if (!autoOn || !scanOn || tradeLock.current || activeTrade) return;
+        if (account.type === 'REAL' && !liveAcknowledged) return;
+        const start = rotationIndex;
+        for (let offset = 0; offset < MARKETS.length; offset++) {
+            const market = MARKETS[(start + offset) % MARKETS.length];
+            const signal = signals[market.symbol];
+            if (signal?.qualifies) {
+                if (offset > 0) setRotationIndex((start + offset) % MARKETS.length);
+                placeOne(market, signal);
+                return;
+            }
+        }
+    }, [autoOn, scanOn, signals, rotationIndex, activeTrade, account.type, liveAcknowledged, placeOne]);
+
+    const ranked = useMemo(() => MARKETS.map(market => ({
+        market, signal: signals[market.symbol], count: marketData[market.symbol]?.length || 0,
+    })).sort((a, b) => (b.signal?.rate ?? 0) - (a.signal?.rate ?? 0)), [signals, marketData]);
+
+    const stopAuto = () => {
+        autoRef.current = false;
+        setAutoOn(false);
+        setTradeStatus(activeTrade ? 'AUTO OFF · CURRENT CONTRACT WILL SETTLE' : 'AUTO TRADE OFF');
     };
+    const startAuto = () => {
+        if (account.type === 'NOT CONNECTED') {
+            setTradeStatus('LOG IN TO DERIV FIRST');
+            return;
+        }
+        if (account.type === 'REAL' && !liveAcknowledged) {
+            setTradeStatus('CONFIRM LIVE-ACCOUNT RISK BEFORE ARMING');
+            return;
+        }
+        autoRef.current = true;
+        setAutoOn(true);
+        setTradeStatus(account.type === 'REAL' ? 'LIVE AUTO ARMED' : 'DEMO AUTO ARMED');
+    };
+
+    const totalTicks = Object.values(marketData).reduce((sum, list) => sum + list.length, 0);
+    const readyMarkets = Object.values(signals).filter(s => s.qualifies).length;
 
     return (
         <main className="rdi-shell">
             <style>{`
-                .rdi-shell{min-height:100vh;background:#06110f;color:#eef8f1;padding:22px;box-sizing:border-box;font-family:Inter,Arial,sans-serif}
-                .rdi-wrap{max-width:1180px;margin:auto}.rdi-head{text-align:center;margin-bottom:20px}
-                .rdi-kicker{color:#42e79a;letter-spacing:4px;font-size:11px;font-weight:800}
-                .rdi-title{font-size:clamp(28px,5vw,48px);font-weight:950;letter-spacing:-1.5px;margin:7px 0}
-                .rdi-sub{color:#8eaaa0;font-size:13px;letter-spacing:2px}
-                .rdi-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-                .rdi-panel{background:linear-gradient(145deg,#10251e,#091712);border:1px solid #28523e;border-radius:15px;padding:16px;box-shadow:0 8px 28px #0005}
-                .rdi-label{color:#8ca99b;font-size:10px;font-weight:800;letter-spacing:1.6px}
-                .rdi-value{font-size:26px;font-weight:900;margin-top:8px}
-                .rdi-select,.rdi-input{background:#07130f;color:#f4fff8;border:1px solid #39644d;border-radius:9px;padding:12px;width:100%;font-size:15px;box-sizing:border-box}
-                .rdi-wheel-stage{display:flex;justify-content:center;align-items:center;padding:20px 0;overflow:hidden}
-                .rdi-wheel{width:min(72vw,390px);aspect-ratio:1;border-radius:50%;position:relative;border:12px solid #9b5a2c;box-shadow:0 0 0 5px #3d2015,0 0 45px #d7792b55,inset 0 0 28px #000;background:repeating-conic-gradient(from -90deg,#b72a28 0deg 9deg,#171d20 9deg 18deg)}
-                .rdi-wheel:before{content:"";position:absolute;inset:17%;border-radius:50%;border:9px solid #d7b78c;background:radial-gradient(circle,#66351e 0 25%,#1b100d 26% 27%,#8a4728 28% 55%,#26140f 56%);box-shadow:inset 0 0 25px #000}
-                .rdi-wheel:after{content:"";position:absolute;inset:43%;border-radius:50%;background:linear-gradient(135deg,#e8d0a6,#4e3020);border:5px solid #301b12;box-shadow:0 0 20px #000}
-                .rdi-wheel.spinning{animation:rdi-spin 2.6s cubic-bezier(.08,.7,.12,1) forwards}
-                @keyframes rdi-spin{from{transform:rotate(0)}to{transform:rotate(1800deg)}}
-                .rdi-ball{position:absolute;z-index:3;left:50%;top:5%;width:16px;height:16px;border-radius:50%;background:#fff9d8;box-shadow:0 0 18px #fff,0 0 30px #ffc34a;transform:translateX(-50%)}
-                .rdi-wheel.spinning .rdi-ball{animation:rdi-ball 2.6s cubic-bezier(.1,.75,.1,1) forwards}
-                @keyframes rdi-ball{0%{transform:translate(-50%,0) rotate(0) translateX(145px) rotate(0)}75%{transform:translate(-50%,0) rotate(1500deg) translateX(145px) rotate(-1500deg)}100%{transform:translate(-50%,0) rotate(1800deg) translateX(105px) rotate(-1800deg)}}
-                .rdi-center{position:absolute;z-index:4;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;pointer-events:none}
-                .rdi-center strong{font-size:56px;color:#f7d34e;text-shadow:0 0 22px #ffb300}
-                .rdi-center span{font-size:9px;letter-spacing:2px;color:#d6b88d}
-                .rdi-digits{display:grid;grid-template-columns:repeat(10,1fr);gap:6px;margin-top:12px}
-                .rdi-digit{border:1px solid #365746;border-radius:10px;padding:10px 2px;text-align:center;background:#0c1b15}
-                .rdi-digit.active{border:2px solid #ffd34f;box-shadow:0 0 18px #dca72c66;color:#ffdc62}
-                .rdi-digit b{display:block;font-size:19px}.rdi-digit small{font-size:9px;color:#8ca99b}
-                .rdi-button{background:linear-gradient(90deg,#eabf34,#ffdf68);color:#17130a;border:0;border-radius:10px;padding:14px 22px;font-weight:950;letter-spacing:1px;cursor:pointer;width:100%;font-size:14px}
-                .rdi-button:disabled{opacity:.4;cursor:not-allowed}
-                .rdi-note{color:#9db5a9;font-size:12px;line-height:1.55}
-                .rdi-bar{height:7px;border-radius:8px;background:#20392d;overflow:hidden;margin-top:7px}.rdi-bar i{display:block;height:100%;background:#21cb7a}
-                @media(max-width:700px){.rdi-shell{padding:14px}.rdi-grid{grid-template-columns:1fr 1fr}.rdi-panel.full{grid-column:1/-1}.rdi-digits{gap:3px}.rdi-digit{padding:8px 1px}.rdi-digit b{font-size:15px}.rdi-wheel{width:min(78vw,330px)}}
+                .rdi-shell{min-height:100vh;background:#06110f;color:#eef8f1;padding:18px;box-sizing:border-box;font-family:Inter,Arial,sans-serif}
+                .rdi-wrap{max-width:1280px;margin:auto}.rdi-head{text-align:center;margin-bottom:18px}
+                .rdi-kicker{color:#42e79a;letter-spacing:3px;font-size:11px;font-weight:800}
+                .rdi-title{font-size:clamp(27px,5vw,46px);font-weight:950;letter-spacing:-1.4px;margin:7px 0}
+                .rdi-sub{color:#8eaaa0;font-size:12px;letter-spacing:1.5px}
+                .rdi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+                .rdi-panel{background:linear-gradient(145deg,#10251e,#091712);border:1px solid #28523e;border-radius:15px;padding:15px;min-width:0}
+                .rdi-full{grid-column:1/-1}.rdi-label{color:#8ca99b;font-size:10px;font-weight:800;letter-spacing:1.5px}
+                .rdi-value{font-size:25px;font-weight:900;margin-top:7px;overflow-wrap:anywhere}
+                .rdi-muted{color:#9db5a9;font-size:12px;line-height:1.5}
+                .rdi-select,.rdi-input{background:#07130f;color:#f4fff8;border:1px solid #39644d;border-radius:9px;padding:11px;width:100%;font-size:14px;box-sizing:border-box;margin-top:7px}
+                .rdi-btn{border:0;border-radius:10px;padding:13px 16px;font-weight:900;cursor:pointer;width:100%;font-size:13px;letter-spacing:.5px}
+                .rdi-start{background:linear-gradient(90deg,#eabf34,#ffdf68);color:#17130a}.rdi-stop{background:#5a2020;color:#fff}
+                .rdi-table{width:100%;border-collapse:collapse;font-size:12px}.rdi-table th{text-align:left;color:#8ca99b;font-size:10px;letter-spacing:1px;padding:10px 7px;border-bottom:1px solid #29483a}
+                .rdi-table td{padding:10px 7px;border-bottom:1px solid #1b3429}.rdi-good{color:#42e79a;font-weight:800}.rdi-warn{color:#f0c35b}.rdi-bad{color:#ff7777}
+                .rdi-row{display:flex;gap:10px;align-items:center;justify-content:space-between}.rdi-check{display:flex;gap:9px;align-items:flex-start;color:#f5e6bd;font-size:12px;line-height:1.5;margin:12px 0}
+                .rdi-check input{margin-top:2px;accent-color:#e7bd42}.rdi-ledger{max-height:260px;overflow:auto}
+                @media(max-width:850px){.rdi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+                @media(max-width:560px){.rdi-shell{padding:10px}.rdi-grid{grid-template-columns:1fr}.rdi-full{grid-column:auto}.rdi-table{min-width:650px}.rdi-table-wrap{overflow-x:auto}.rdi-title{font-size:28px}.rdi-panel{padding:13px}}
             `}</style>
             <div className="rdi-wrap">
                 <header className="rdi-head">
                     <div className="rdi-kicker">DERIV MARKET INTELLIGENCE</div>
-                    <h1 className="rdi-title">RDI DIGIT INTELLIGENCE</h1>
-                    <div className="rdi-sub">ROULETTE-INSPIRED • DIGITDIFF ANALYSIS</div>
+                    <h1 className="rdi-title">RDI AUTO DIFFER</h1>
+                    <div className="rdi-sub">10 CONTINUOUS INDICES · WALK-FORWARD DIGIT ANALYSIS · SEQUENTIAL EXECUTION</div>
                 </header>
+
                 <section className="rdi-grid">
-                    <div className="rdi-panel"><div className="rdi-label">MARKET</div><select className="rdi-select" value={symbol} onChange={e => {setSymbol(e.target.value);setTicks([]);setBarrier(null);}}>{MARKETS.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></div>
-                    <div className="rdi-panel"><div className="rdi-label">STREAM STATUS</div><div className="rdi-value" style={{color:status==='LIVE TICKS'?'#35e58e':'#f0bf4b',fontSize:18}}>{status}</div><div className="rdi-note">{ticks.length} live ticks collected</div></div>
-                    <div className="rdi-panel"><div className="rdi-label">ANALYSIS WINDOW</div><select className="rdi-select" value={windowSize} onChange={e=>setWindowSize(Number(e.target.value))}><option value={100}>100 ticks</option><option value={250}>250 ticks</option><option value={500}>500 ticks</option><option value={1000}>1,000 ticks</option></select></div>
-                    <div className="rdi-panel full" style={{gridColumn:'1/-1'}}>
-                        <div className="rdi-label" style={{textAlign:'center'}}>HIGH-SPEED DIGIT ROULETTE • VISUAL REVEAL</div>
-                        <div className="rdi-wheel-stage"><div className={`rdi-wheel ${spinning?'spinning':''}`}><div className="rdi-ball"/><div className="rdi-center"><strong>{barrier===null?'—':barrier}</strong><span>DIFFERS BARRIER</span></div></div></div>
-                        <div className="rdi-note" style={{textAlign:'center',marginBottom:12}}>{ready?'Candidate is the least frequent digit in the selected rolling sample.':'Collecting live ticks: at least 100 are needed before a reveal.'}</div>
-                        <button className="rdi-button" disabled={!ready||spinning} onClick={spin}>{spinning?'BALL IN MOTION…':barrier===null?'SPIN & REVEAL CANDIDATE':'SPIN AGAIN'}</button>
+                    <div className="rdi-panel"><div className="rdi-label">SCANNER</div><div className="rdi-value" style={{color:scannerStatus.startsWith('LIVE')?'#42e79a':'#f0c35b',fontSize:17}}>{scannerStatus}</div><div className="rdi-muted">{totalTicks.toLocaleString()} ticks buffered · {readyMarkets} qualifying markets</div></div>
+                    <div className="rdi-panel"><div className="rdi-label">DERIV ACCOUNT</div><div className="rdi-value" style={{fontSize:19,color:account.type==='REAL'?'#ff7777':account.type==='DEMO'?'#42e79a':'#f0c35b'}}>{account.type}</div><div className="rdi-muted">{account.loginid || 'Log in through Deriv'} · {fmt(account.balance)} {account.currency}</div></div>
+                    <div className="rdi-panel"><div className="rdi-label">QUALIFIED SIGNALS</div><div className="rdi-value">{readyMarkets} / 10</div><div className="rdi-muted">Minimum {minRate}% out-of-sample differs rate</div></div>
+                    <div className="rdi-panel"><div className="rdi-label">SESSION RESULTS</div><div className="rdi-value" style={{color:netProfit>=0?'#42e79a':'#ff7777'}}>{netProfit>=0?'+':''}{fmt(netProfit)} {account.currency}</div><div className="rdi-muted">{wins} wins · {losses} losses</div></div>
+
+                    <div className="rdi-panel rdi-full">
+                        <div className="rdi-row"><div><div className="rdi-label">LIVE MARKET RANKING</div><div className="rdi-muted">Barrier is selected on training ticks and evaluated on later unseen ticks.</div></div><span className="rdi-good">{readyMarkets} READY</span></div>
+                        <div className="rdi-table-wrap"><table className="rdi-table"><thead><tr><th>MARKET</th><th>SPEED</th><th>TICKS</th><th>BARRIER</th><th>TEST DIFFERS</th><th>95% LOWER BOUND</th><th>STATUS</th></tr></thead><tbody>
+                            {ranked.map(({market,signal,count}) => <tr key={market.symbol}>
+                                <td><b>{market.label}</b></td><td>{market.speed}</td><td>{count.toLocaleString()}</td>
+                                <td>{signal ? <b>{signal.digit}</b> : '—'}</td>
+                                <td>{signal ? (signal.rate*100).toFixed(2)+'%' : '—'}</td>
+                                <td>{signal ? (wilsonLower(Math.round(signal.rate*signal.testCount),signal.testCount)*100).toFixed(2)+'%' : '—'}</td>
+                                <td className={signal?.qualifies?'rdi-good':'rdi-warn'}>{signal?.qualifies?'QUALIFIED':count>=MIN_TRAIN_TICKS+MIN_TEST_TICKS?'BELOW THRESHOLD':'COLLECTING'}</td>
+                            </tr>)}
+                        </tbody></table></div>
                     </div>
-                    <div className="rdi-panel full" style={{gridColumn:'1/-1'}}>
-                        <div className="rdi-label">LIVE DIGIT DISTRIBUTION</div>
-                        <div className="rdi-digits">{counts.map((count,digit)=><div className={`rdi-digit ${selected===digit?'active':''}`} key={digit}><b>{digit}</b><small>{sample.length?((count/sample.length)*100).toFixed(1):'0.0'}%</small></div>)}</div>
-                        <div className="rdi-note" style={{marginTop:12}}>Selected barrier: <b style={{color:'#ffdc62'}}>{selected}</b> · Observed Differs frequency: <b>{(differsRate*100).toFixed(1)}%</b> · Sample: {sample.length}/{windowSize}</div>
-                        {counts.map((count,digit)=><div key={digit} style={{marginTop:8}}><div style={{display:'flex',justifyContent:'space-between',fontSize:10,color:'#9db5a9'}}><span>Digit {digit}</span><span>{count} observations</span></div><div className="rdi-bar"><i style={{width:`${sample.length?count/sample.length*100:0}%`}}/></div></div>)}
+
+                    <div className="rdi-panel">
+                        <div className="rdi-label">ANALYSIS CONTROLS</div>
+                        <label className="rdi-muted">History per market<select className="rdi-select" value={historySize} onChange={e=>setHistorySize(Number(e.target.value))}><option value={2000}>2,000 ticks</option><option value={5000}>5,000 ticks</option></select></label>
+                        <label className="rdi-muted">Minimum test differs %<input className="rdi-input" type="number" min="90" max="99.9" step="0.1" value={minRate} onChange={e=>setMinRate(clamp(Number(e.target.value),90,99.9))}/></label>
+                        <button className="rdi-btn rdi-start" style={{marginTop:10}} onClick={()=>setScanOn(v=>!v)}>{scanOn?'PAUSE SCANNER':'RESUME SCANNER'}</button>
                     </div>
-                    <div className="rdi-panel"><div className="rdi-label">STAKE REFERENCE (USD)</div><input className="rdi-input" value={stake} onChange={e=>setStake(e.target.value)} inputMode="decimal"/><div className="rdi-note">Display setting only. No purchase is sent.</div></div>
-                    <div className="rdi-panel"><div className="rdi-label">LATEST TICK</div><div className="rdi-value" style={{fontSize:20}}>{ticks[0]?.quote ?? '—'}</div><div className="rdi-note">Last digit: {ticks[0]?.digit ?? '—'}</div></div>
-                    <div className="rdi-panel"><div className="rdi-label">CONTRACT</div><div className="rdi-value" style={{fontSize:20,color:'#36e58d'}}>DIGITDIFF</div><div className="rdi-note">Barrier {selected} · demo analysis only</div></div>
+
+                    <div className="rdi-panel">
+                        <div className="rdi-label">STAKE & RECOVERY</div>
+                        <label className="rdi-muted">Base stake ({account.currency})<input className="rdi-input" type="number" min="0.35" step="0.01" value={baseStake} onChange={e=>setBaseStake(e.target.value)}/></label>
+                        <label className="rdi-muted">Recovery multiplier<input className="rdi-input" type="number" min="1" max="5" step="0.1" value={recoveryMultiplier} onChange={e=>setRecoveryMultiplier(e.target.value)}/></label>
+                        <label className="rdi-muted">Maximum stake<input className="rdi-input" type="number" min="0.35" step="0.01" value={maxStake} onChange={e=>setMaxStake(e.target.value)}/></label>
+                        <label className="rdi-muted">Max consecutive losses<input className="rdi-input" type="number" min="1" max="10" value={maxLosses} onChange={e=>setMaxLosses(e.target.value)}/></label>
+                        <label className="rdi-muted">Contract duration (ticks)<select className="rdi-select" value={durationTicks} onChange={e=>setDurationTicks(e.target.value)}><option value="1">1 tick</option><option value="2">2 ticks</option><option value="3">3 ticks</option></select></label>
+                        <div className="rdi-muted" style={{marginTop:8}}>Next stake: <b>{fmt(nextStake)} {account.currency}</b> · loss streak: {lossStreak}</div>
+                    </div>
+
+                    <div className="rdi-panel">
+                        <div className="rdi-label">AUTOMATIC EXECUTION</div>
+                        <div className="rdi-value" style={{fontSize:18,color:autoOn?'#42e79a':'#f0c35b'}}>{autoOn?'ARMED':'DISARMED'}</div>
+                        <div className="rdi-muted">One open contract maximum. Next eligible market in rotation is selected after settlement.</div>
+                        {account.type==='REAL' && <label className="rdi-check"><input type="checkbox" checked={liveAcknowledged} onChange={e=>setLiveAcknowledged(e.target.checked)}/> I understand this will place real-money DIGITDIFF trades on my Deriv real account.</label>}
+                        <button className="rdi-btn rdi-start" onClick={startAuto} disabled={autoOn || !scanOn} style={{marginTop:10}}>ARM AUTO TRADING</button>
+                        <button className="rdi-btn rdi-stop" onClick={stopAuto} style={{marginTop:8}}>STOP NEW TRADES</button>
+                        <div className="rdi-muted" style={{marginTop:10}}>{tradeStatus}</div>
+                    </div>
+
+                    <div className="rdi-panel">
+                        <div className="rdi-label">CURRENT CONTRACT</div>
+                        {activeTrade ? <>
+                            <div className="rdi-value" style={{fontSize:17}}>{activeTrade.label}</div>
+                            <div className="rdi-muted">DIGITDIFF barrier {activeTrade.digit} · stake {fmt(activeTrade.stake)} {account.currency}</div>
+                            <div className="rdi-muted">Contract #{activeTrade.contractId || '—'} · {activeTrade.status}</div>
+                            <div className="rdi-value" style={{fontSize:22,color:(activeTrade.profit||0)>=0?'#42e79a':'#ff7777'}}>{activeTrade.profit===undefined?'OPEN':fmt(activeTrade.profit)+' '+account.currency}</div>
+                        </> : <div className="rdi-muted" style={{marginTop:12}}>No open contract.</div>}
+                    </div>
+
+                    <div className="rdi-panel rdi-full">
+                        <div className="rdi-label">SETTLED TRADE LEDGER</div>
+                        <div className="rdi-table-wrap rdi-ledger"><table className="rdi-table"><thead><tr><th>TIME</th><th>MARKET</th><th>BARRIER</th><th>STAKE</th><th>RESULT</th><th>REALIZED P/L</th></tr></thead><tbody>
+                            {history.length ? history.map((item,index)=><tr key={index}><td>{item.time}</td><td>{item.market}</td><td>{item.digit}</td><td>{fmt(item.stake)}</td><td className={item.result==='WIN'?'rdi-good':'rdi-bad'}>{item.result}</td><td className={item.profit>=0?'rdi-good':'rdi-bad'}>{item.profit>=0?'+':''}{fmt(item.profit)}</td></tr>) : <tr><td colSpan={6}>No settled trades in this session.</td></tr>}
+                        </tbody></table></div>
+                    </div>
                 </section>
-                <p className="rdi-note" style={{textAlign:'center',margin:'18px auto',maxWidth:850}}>Important: the roulette animation only visualizes a digit selected from historical frequency. It cannot predict Deriv's next RNG outcome. Frequency imbalance is not proof of an exploitable edge. This build streams public ticks only; it does not request quotes, purchase contracts or place live trades. Validate on demo before any execution integration.</p>
+                <p className="rdi-muted" style={{textAlign:'center',maxWidth:1050,margin:'18px auto'}}>Live execution requires an authenticated Deriv account with trading permissions. Real mode is never armed automatically; confirm the real-money warning and press ARM AUTO TRADING. A 91% historical differs rate is not a forecast or guarantee. The 95% lower confidence bound is used as an additional filter. Recovery staking increases exposure after losses and can accelerate losses; set conservative caps. If a buy request times out, automation pauses rather than blindly repeating a purchase.</p>
             </div>
         </main>
     );
